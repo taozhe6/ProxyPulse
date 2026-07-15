@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -7,6 +7,8 @@ cd "$SCRIPT_DIR"
 APP_NAME="Proxy Pulse"
 EXEC="ProxyPulse"
 SRC="ProxyPulse.swift"
+CORE_SRC="ProxyPulseCore.swift"
+REMOTE_SRC="ProxyPulseRemote.swift"
 
 echo ""
 echo "🔨 Building ${APP_NAME}..."
@@ -27,9 +29,12 @@ echo "  Compiling for ${ARCH}..."
 swiftc -O \
     -o "$EXEC" \
     "$SRC" \
+    "$CORE_SRC" \
+    "$REMOTE_SRC" \
     -target "$TARGET" \
     -framework SwiftUI \
     -framework AppKit \
+    -framework SystemConfiguration \
     2>&1
 
 echo "  ✅ Compilation successful"
@@ -81,6 +86,10 @@ subprocess.run(["iconutil", "-c", "icns", iconset, "-o",
 import shutil
 shutil.rmtree(iconset, ignore_errors=True)
 PYEOF
+
+# Seal the complete app bundle so Info.plist and resources are covered by the
+# same local ad-hoc signature as the executable.
+codesign --force --deep --sign - "$APP_DIR"
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

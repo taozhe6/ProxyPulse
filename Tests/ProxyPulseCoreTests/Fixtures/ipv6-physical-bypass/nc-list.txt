@@ -1,0 +1,2 @@
+Available network connection services in the current set (*=enabled):
+* (Connected)      SHADOW-UUID VPN --> VPN       "Shadowrocket" [VPN:com.liguangming.Shadowrocket]

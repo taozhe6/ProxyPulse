@@ -1,0 +1,6 @@
+DNS configuration
+
+resolver #1
+  nameserver[0] : 198.18.0.2
+  if_index : 25 (utun9)
+  flags    : Request A records, Request AAAA records

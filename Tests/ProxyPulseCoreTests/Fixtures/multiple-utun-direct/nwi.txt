@@ -1,0 +1,9 @@
+Network information
+
+IPv4 network interface information
+   en0 : flags : 0x5 (IPv4,IPv6)
+   utun3 : flags : 0x1 (IPv4)
+   utun4 : flags : 0x1 (IPv4)
+
+IPv6 network interface information
+   en0 : flags : 0x5 (IPv4,IPv6)

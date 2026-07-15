@@ -1,0 +1,6 @@
+Connected
+Extended Status <dictionary> {
+  IsPrimaryInterface : 0
+  NEStatus : 3
+  Status : 2
+}

@@ -1,0 +1,15 @@
+[
+  {"status": 200, "expected": "success"},
+  {"status": 204, "expected": "success"},
+  {"status": 302, "location": "https://example.com/next", "expected": "redirected"},
+  {"status": 302, "location": "https://example.com/unavailable-in-region", "expected": "regionRestricted"},
+  {"status": 401, "expected": "authenticationRequired"},
+  {"status": 403, "expected": "accessRestricted"},
+  {"status": 404, "expected": "endpointMismatch"},
+  {"status": 405, "expected": "endpointMismatch"},
+  {"status": 429, "expected": "rateLimited"},
+  {"status": 500, "expected": "upstreamError"},
+  {"status": 502, "expected": "upstreamError"},
+  {"status": 503, "expected": "upstreamError"},
+  {"status": 504, "expected": "upstreamError"}
+]

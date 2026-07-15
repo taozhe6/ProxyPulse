@@ -1,0 +1,15 @@
+Network information
+
+IPv4 network interface information
+   utun7 : flags      : 0x5 (IPv4,IPv6)
+           address    : 198.18.0.1
+           VPN server : 127.0.0.1
+           reach      : 0x00000003 (Reachable,Transient Connection)
+
+IPv6 network interface information
+   utun7 : flags      : 0x5 (IPv4,IPv6)
+           address    : fd00:1234:ffff::10
+           VPN server : 127.0.0.1
+           reach      : 0x00000003 (Reachable,Transient Connection)
+
+REACH : flags 0x00000002 (Reachable)

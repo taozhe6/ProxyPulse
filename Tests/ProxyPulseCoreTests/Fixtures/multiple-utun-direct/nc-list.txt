@@ -1,0 +1,3 @@
+Available network connection services in the current set (*=enabled):
+* (Disconnected)      VPN-ONE VPN --> VPN       "Old VPN" [VPN:example.old]
+* (Disconnected)      VPN-TWO VPN --> VPN       "Other VPN" [VPN:example.other]

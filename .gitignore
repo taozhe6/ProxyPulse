@@ -1,4 +1,5 @@
 # Build outputs
+.build/
 Proxy Pulse.app/
 ProxyPulse
 dist/

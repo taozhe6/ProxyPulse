@@ -1,0 +1,295 @@
+import Foundation
+import Testing
+@testable import ProxyPulseCore
+
+@Suite("Remote diagnostics")
+struct RemoteDiagnosticsTests {
+    @Test("two matching egress sources form a verified consensus")
+    func matchingEgressSources() {
+        let capturedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let snapshot = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(id: "a", name: "A", ip: "203.0.113.10"),
+                EgressSourceObservation(id: "b", name: "B", ip: "203.0.113.10"),
+            ],
+            geo: nil,
+            capturedAt: capturedAt
+        )
+
+        #expect(snapshot.capturedAt == capturedAt)
+        #expect(snapshot.consensusIP == "203.0.113.10")
+        #expect(snapshot.isConsistent)
+    }
+
+    @Test("different or missing egress results stay unverified")
+    func unverifiedEgressSources() {
+        let different = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(id: "a", name: "A", ip: "203.0.113.10"),
+                EgressSourceObservation(id: "b", name: "B", ip: "2001:db8::10"),
+            ],
+            geo: nil
+        )
+        let partial = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(id: "a", name: "A", ip: "203.0.113.10"),
+                EgressSourceObservation(id: "b", name: "B", ip: nil, error: "timeout"),
+            ],
+            geo: nil
+        )
+
+        #expect(different.consensusIP == nil)
+        #expect(!different.isConsistent)
+        #expect(different.ipv4.state == .partial)
+        #expect(different.ipv6.state == .partial)
+        #expect(partial.consensusIP == "203.0.113.10")
+        #expect(!partial.isConsistent)
+    }
+
+    @Test("service and telemetry manifests encode their policy expectations")
+    func targetManifest() {
+        #expect(ProbeTarget.serviceTargets.count == 5)
+        #expect(ProbeTarget.telemetryTargets.count == 2)
+        #expect(ProbeTarget.standard.count == 7)
+        #expect(Set(ProbeTarget.standard.map(\.id)).count == ProbeTarget.standard.count)
+        #expect(ProbeTarget.serviceTargets.map(\.url.absoluteString) == [
+            "https://google.com",
+            "https://github.com",
+            "https://claude.ai",
+            "https://api.anthropic.com",
+            "https://platform.claude.com",
+        ])
+        #expect(ProbeTarget.telemetryTargets.map(\.url.absoluteString) == [
+            "https://statsig.anthropic.com",
+            "https://sentry.io",
+        ])
+        #expect(!ProbeTarget.standard.contains {
+            $0.url.host(percentEncoded: false) == "code.claude.com"
+        })
+        #expect(ProbeTarget.serviceTargets.allSatisfy {
+            $0.role == .service && $0.expectation == .reachable
+        })
+        #expect(ProbeTarget.telemetryTargets.allSatisfy {
+            $0.role == .telemetry && $0.expectation == .rejected
+        })
+    }
+
+    @Test("probe attention follows the target policy expectation")
+    func expectationSemantics() {
+        let service = ProbeTarget.serviceTargets[0]
+        let telemetry = ProbeTarget.telemetryTargets[0]
+        let serviceOK = TargetProbeResult(
+            target: service,
+            outcome: .success(status: 204),
+            latencyMilliseconds: 10
+        )
+        let serviceConcern = TargetProbeResult(
+            target: service,
+            outcome: .upstreamError(status: 503),
+            latencyMilliseconds: 10
+        )
+        let telemetryRejected = TargetProbeResult(
+            target: telemetry,
+            outcome: .connectionRefused,
+            latencyMilliseconds: 10
+        )
+        let telemetryReachable = TargetProbeResult(
+            target: telemetry,
+            outcome: .accessRestricted(status: 403),
+            latencyMilliseconds: 10
+        )
+        let telemetryCancelled = TargetProbeResult(
+            target: telemetry,
+            outcome: .cancelled,
+            latencyMilliseconds: 10
+        )
+        let telemetryOffline = TargetProbeResult(
+            target: telemetry,
+            outcome: .offline,
+            latencyMilliseconds: 10
+        )
+
+        #expect(serviceOK.expectationSatisfied)
+        #expect(!serviceOK.requiresAttention)
+        #expect(serviceConcern.expectationSatisfied)
+        #expect(serviceConcern.requiresAttention)
+        #expect(telemetryRejected.expectationSatisfied)
+        #expect(!telemetryRejected.requiresAttention)
+        #expect(!telemetryReachable.expectationSatisfied)
+        #expect(telemetryReachable.requiresAttention)
+        #expect(!telemetryCancelled.expectationSatisfied)
+        #expect(!telemetryCancelled.requiresAttention)
+        #expect(!telemetryOffline.expectationSatisfied)
+        #expect(telemetryOffline.requiresAttention)
+    }
+
+    @Test("egress sources match the previous GitHub app")
+    func egressSourceManifest() {
+        #expect(RemoteDiagnosticsService.egressSources.map(\.name) == [
+            "ipapi.co",
+            "api.ipify.org",
+        ])
+        #expect(RemoteDiagnosticsService.egressSources.map(\.url.absoluteString) == [
+            "https://ipapi.co/json/",
+            "https://api.ipify.org?format=json",
+        ])
+    }
+
+    @Test("probe timing preserves every network stage")
+    func probeTimingStages() {
+        let timing = ProbeTiming(
+            dnsMilliseconds: 4,
+            connectionMilliseconds: 18,
+            tlsMilliseconds: 11,
+            firstByteMilliseconds: 62,
+            totalMilliseconds: 79
+        )
+        let result = TargetProbeResult(
+            target: ProbeTarget.standard[0],
+            outcome: .success(status: 200),
+            latencyMilliseconds: 82,
+            statusCode: 200,
+            timing: timing
+        )
+
+        #expect(result.timing == timing)
+        #expect(result.timing?.totalMilliseconds == 79)
+    }
+
+    @Test("egress commands preserve old URLs and force each address family")
+    func addressFamilyCommands() {
+        for source in RemoteDiagnosticsService.egressSources {
+            let ipv4 = RemoteDiagnosticsService.egressCommand(source: source, family: .ipv4)
+            let ipv6 = RemoteDiagnosticsService.egressCommand(source: source, family: .ipv6)
+
+            #expect(ipv4.executableURL.path == "/usr/bin/curl")
+            #expect(ipv4.arguments.first == "--disable")
+            #expect(ipv4.arguments.contains("--ipv4"))
+            #expect(!ipv4.arguments.contains("--ipv6"))
+            #expect(ipv6.arguments.contains("--ipv6"))
+            #expect(!ipv6.arguments.contains("--ipv4"))
+            #expect(ipv4.arguments.last == source.url.absoluteString)
+            #expect(ipv6.arguments.last == source.url.absoluteString)
+            #expect(ipv4.arguments.contains("--noproxy"))
+        }
+    }
+
+    @Test("curl observations validate the requested address family")
+    func addressFamilyParsing() {
+        let source = RemoteDiagnosticsService.egressSources[0]
+        let output = """
+        {"ip":"2606:4700:4700::1111","city":"Test"}
+        __PROXYPULSE_META__\t200\t::ffff:198.18.2.4
+        """
+        let parsed = RemoteDiagnosticsService.parseEgressResult(
+            CommandResult(standardOutput: output),
+            source: source,
+            family: .ipv6
+        )
+        let mismatch = RemoteDiagnosticsService.parseEgressResult(
+            CommandResult(standardOutput: output),
+            source: source,
+            family: .ipv4
+        )
+
+        #expect(parsed.observation.ip == "2606:4700:4700::1111")
+        #expect(parsed.observation.remoteAddress == "::ffff:198.18.2.4")
+        #expect(parsed.geo?.city == "Test")
+        #expect(mismatch.observation.ip == nil)
+        #expect(mismatch.observation.error == "未获得公网 IPv4 地址")
+    }
+
+    @Test("only globally routable response addresses become egress evidence")
+    func publicEgressAddressValidation() {
+        let source = RemoteDiagnosticsService.egressSources[0]
+        let rejected: [(AddressFamily, String)] = [
+            (.ipv4, "10.0.0.1"),
+            (.ipv4, "127.0.0.1"),
+            (.ipv4, "169.254.8.9"),
+            (.ipv4, "198.18.4.5"),
+            (.ipv6, "::ffff:8.8.8.8"),
+            (.ipv6, "::ffff:198.18.4.5"),
+            (.ipv6, "fd00::1"),
+            (.ipv6, "fe80::1"),
+            (.ipv6, "::1"),
+            (.ipv6, "ff02::1"),
+        ]
+
+        for (family, address) in rejected {
+            let output = """
+            {"ip":"\(address)"}
+            __PROXYPULSE_META__\t200\t198.18.0.10
+            """
+            let parsed = RemoteDiagnosticsService.parseEgressResult(
+                CommandResult(standardOutput: output),
+                source: source,
+                family: family
+            )
+
+            #expect(parsed.observation.ip == nil, "\(address) must stay out of public egress evidence")
+            #expect(parsed.observation.error == "未获得公网 \(family == .ipv4 ? "IPv4" : "IPv6") 地址")
+        }
+
+        #expect(RemoteDiagnosticsService.publicAddressFamily(of: "1.1.1.1") == .ipv4)
+        #expect(RemoteDiagnosticsService.publicAddressFamily(of: "2606:4700:4700::1111") == .ipv6)
+    }
+
+    @Test("remote connection addresses distinguish both Fake-IP forms")
+    func remoteAddressClassification() {
+        #expect(RemoteDiagnosticsService.classifyRemoteAddress("198.18.2.4") == .fakeIPv4)
+        #expect(RemoteDiagnosticsService.classifyRemoteAddress("198.19.255.254") == .fakeIPv4)
+        #expect(RemoteDiagnosticsService.classifyRemoteAddress("::ffff:198.18.2.4") == .ipv4MappedFakeIPv4)
+        #expect(RemoteDiagnosticsService.classifyRemoteAddress("::ffff:8.8.8.8") == .ipv4Mapped)
+        #expect(RemoteDiagnosticsService.classifyRemoteAddress("1.1.1.1") == .ipv4)
+        #expect(RemoteDiagnosticsService.classifyRemoteAddress("2606:4700:4700::1111") == .ipv6)
+        #expect(RemoteDiagnosticsService.classifyRemoteAddress("invalid") == .invalid)
+        #expect(RemoteDiagnosticsService.addressFamily(of: "::ffff:8.8.8.8") == nil)
+    }
+
+    @Test("connection targets never participate in public egress consensus")
+    func remoteAddressExcludedFromConsensus() {
+        let snapshot = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(
+                    id: "a6",
+                    name: "A",
+                    requestedFamily: .ipv6,
+                    ip: nil,
+                    remoteAddress: "::ffff:198.18.2.4",
+                    error: "未获得公网 IPv6 地址"
+                ),
+                EgressSourceObservation(
+                    id: "b6",
+                    name: "B",
+                    requestedFamily: .ipv6,
+                    ip: nil,
+                    remoteAddress: "::ffff:198.18.2.5",
+                    error: "未获得公网 IPv6 地址"
+                ),
+            ],
+            geo: nil
+        )
+
+        #expect(snapshot.consensusIP == nil)
+        #expect(!snapshot.isConsistent)
+        #expect(snapshot.ipv6.state == .unavailable)
+    }
+
+    @Test("family snapshots verify IPv4 and IPv6 independently")
+    func independentFamilySnapshots() {
+        let snapshot = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(id: "a4", name: "A", requestedFamily: .ipv4, ip: "203.0.113.8"),
+                EgressSourceObservation(id: "b4", name: "B", requestedFamily: .ipv4, ip: "203.0.113.8"),
+                EgressSourceObservation(id: "a6", name: "A", requestedFamily: .ipv6, ip: "2001:db8::8"),
+                EgressSourceObservation(id: "b6", name: "B", requestedFamily: .ipv6, ip: nil, error: "DNS 失败"),
+            ],
+            geo: nil
+        )
+
+        #expect(snapshot.ipv4.state == .verified)
+        #expect(snapshot.ipv4.consensusIP == "203.0.113.8")
+        #expect(snapshot.ipv6.state == .partial)
+        #expect(snapshot.ipv6.consensusIP == "2001:db8::8")
+    }
+}
