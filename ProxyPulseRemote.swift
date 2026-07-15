@@ -3,6 +3,21 @@ import Darwin
 
 // MARK: - Explicit remote diagnostics
 
+public enum DiagnosticsExplanationPreference {
+    public static let key = "proxyPulse.diagnosticsExplanationHidden"
+
+    public static func isHidden(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: key)
+    }
+
+    public static func setHidden(
+        _ hidden: Bool,
+        in defaults: UserDefaults = .standard
+    ) {
+        defaults.set(hidden, forKey: key)
+    }
+}
+
 public struct IPGeo: Codable, Equatable, Sendable {
     public let ip: String?
     public let city: String?

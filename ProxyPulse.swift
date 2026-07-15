@@ -17,9 +17,10 @@ private enum RemoteDiagnosticsPhase: Equatable {
     case cancelled
 }
 
-private enum RemoteDiagnosticEvent: Sendable {
-    case egress(EgressSnapshot)
-    case target(TargetProbeResult)
+private enum EgressIdentityPhase: Equatable {
+    case idle
+    case loading
+    case ready(Date)
 }
 
 private struct DisplayStatus {
@@ -42,9 +43,11 @@ private final class VM: ObservableObject {
     @Published var assessment: NetworkAssessment?
     @Published var localPhase: LocalSnapshotPhase = .idle
     @Published var diagnosticsPhase: RemoteDiagnosticsPhase = .idle
+    @Published var egressPhase: EgressIdentityPhase = .idle
     @Published var egress: EgressSnapshot?
     @Published var probeResults: [String: TargetProbeResult] = [:]
     @Published var showsDiagnosticsConsent = false
+    @Published var diagnosticsExplanationHidden = false
     @Published var expectedEgressIPs: [String] = []
     @Published var lookupInput = ""
     @Published var lookupResult: IPGeo?
@@ -54,18 +57,36 @@ private final class VM: ObservableObject {
     private static let expectedEgressIPKey = "proxyPulse.expectedEgressIP"
     private let detector = NetworkDetector()
     private var localTask: Task<Void, Never>?
+    private var egressTask: Task<Void, Never>?
     private var diagnosticsTask: Task<Void, Never>?
     private var lookupTask: Task<Void, Never>?
     private var localGeneration = 0
+    private var egressGeneration = 0
     private var diagnosticsGeneration = 0
     private let remoteDiagnosticsEnabled: Bool
+    private let egressIdentityEnabled: Bool
+    private let preferences: UserDefaults
     private var diagnosticsConsentID: UUID?
 
-    init(remoteDiagnosticsEnabled: Bool = true) {
+    init(
+        remoteDiagnosticsEnabled: Bool = true,
+        egressIdentityEnabled: Bool = true,
+        preferences: UserDefaults = .standard,
+        previewEgress: EgressSnapshot? = nil
+    ) {
         self.remoteDiagnosticsEnabled = remoteDiagnosticsEnabled
-        let saved = UserDefaults.standard.string(forKey: Self.expectedEgressIPKey) ?? ""
+        self.egressIdentityEnabled = egressIdentityEnabled
+        self.preferences = preferences
+        let saved = preferences.string(forKey: Self.expectedEgressIPKey) ?? ""
         expectedEgressIPs = Self.parseExpectedIPs(saved)
         lookupInput = expectedEgressIPs.first ?? ""
+        diagnosticsExplanationHidden = DiagnosticsExplanationPreference.isHidden(
+            in: preferences
+        )
+        if let previewEgress {
+            egress = previewEgress
+            egressPhase = .ready(previewEgress.capturedAt)
+        }
     }
 
     var localIsLoading: Bool {
@@ -78,6 +99,11 @@ private final class VM: ObservableObject {
         return false
     }
 
+    var egressIsLoading: Bool {
+        if case .loading = egressPhase { return true }
+        return false
+    }
+
     var diagnosticsProgressText: String? {
         guard case .running(let completed, let total) = diagnosticsPhase else { return nil }
         return "正在诊断 \(completed)/\(total)"
@@ -85,19 +111,28 @@ private final class VM: ObservableObject {
 
     var egressDisplay: DisplayStatus {
         guard let egress else {
-            if diagnosticsIsRunning {
-                return DisplayStatus(text: "检测中…", detail: nil, severity: .unavailable)
+            if egressIsLoading {
+                return DisplayStatus(
+                    text: "正在校验出口…",
+                    detail: "ipapi.co 与 api.ipify.org · IPv4 / IPv6",
+                    severity: .unavailable
+                )
             }
-            return DisplayStatus(text: "待验证", detail: "远程诊断由用户显式触发", severity: .unavailable)
+            return DisplayStatus(
+                text: "等待常规校验",
+                detail: "打开面板或刷新时读取两个既定来源",
+                severity: .unavailable
+            )
         }
         let families = [egress.ipv4, egress.ipv6]
         let observed = families.flatMap { $0.observations.compactMap(\.ip) }
+        let uniqueObserved = Array(Set(observed)).sorted()
         let inconsistent = families.filter { $0.state == .inconsistent }
         if !inconsistent.isEmpty {
             let labels = inconsistent.map { familyLabel($0.family) }.joined(separator: " / ")
             return DisplayStatus(
                 text: "\(labels) 来源分歧",
-                detail: observed.joined(separator: " / "),
+                detail: uniqueObserved.joined(separator: " / "),
                 severity: .attention
             )
         }
@@ -105,7 +140,9 @@ private final class VM: ObservableObject {
             return DisplayStatus(text: "验证失败", detail: "IPv4 与 IPv6 均无出口结果", severity: .attention)
         }
         if !expectedEgressIPs.isEmpty {
-            let mismatches = observed.filter { !expectedEgressIPs.contains($0) }
+            let mismatches = uniqueObserved.filter {
+                !expectedEgressIPs.contains($0)
+            }
             if !mismatches.isEmpty {
                 return DisplayStatus(
                     text: "出口策略不符",
@@ -125,7 +162,21 @@ private final class VM: ObservableObject {
         }
         if verified.count == 1, let family = verified.first {
             let other = families.first { $0.family != family.family }
-            let otherText = other?.state == .partial ? "已观测" : "无结果"
+            let otherText: String
+            if other?.state == .partial {
+                otherText = "单来源已观测"
+            } else if other?.family == .ipv6 {
+                switch snapshot?.ipv6.path {
+                case .tunneled:
+                    otherText = "路径已捕获，公网身份未形成"
+                case .unavailable:
+                    otherText = "本机路径未启用"
+                default:
+                    otherText = "无公网结果"
+                }
+            } else {
+                otherText = "无公网结果"
+            }
             let localFamilyUnavailable = other?.family == .ipv6 && {
                 guard let path = snapshot?.ipv6.path else { return false }
                 if case .unavailable = path { return true }
@@ -260,6 +311,49 @@ private final class VM: ObservableObject {
         )
     }
 
+    var diagnosticsSummaryDisplay: DisplayStatus {
+        if diagnosticsIsRunning {
+            return DisplayStatus(
+                text: diagnosticsProgressText ?? "正在诊断",
+                detail: "5 个核心服务 · 2 个遥测拒绝断言",
+                severity: .unavailable
+            )
+        }
+        guard !probeResults.isEmpty else {
+            return DisplayStatus(
+                text: "7 个端点待诊断",
+                detail: "5 个核心服务 · 2 个遥测拒绝断言",
+                severity: .unavailable
+            )
+        }
+
+        let serviceSeverity = serviceDisplay.severity
+        let telemetrySeverity = telemetryDisplay.severity
+        let severity: StatusRowSeverity
+        if serviceSeverity == .attention || telemetrySeverity == .attention {
+            severity = .attention
+        } else if serviceSeverity == .unavailable || telemetrySeverity == .unavailable {
+            severity = .unavailable
+        } else {
+            severity = .normal
+        }
+        let serviceIDs = Set(ProbeTarget.serviceTargets.map(\.id))
+        let telemetryIDs = Set(ProbeTarget.telemetryTargets.map(\.id))
+        let reachableServices = probeResults.values.filter {
+            serviceIDs.contains($0.target.id) && $0.outcome.pathReachable
+        }.count
+        let rejectedTelemetry = probeResults.values.filter {
+            telemetryIDs.contains($0.target.id) && $0.expectationSatisfied
+        }.count
+        return DisplayStatus(
+            text: "核心 \(reachableServices)/5 · 遥测 \(rejectedTelemetry)/2",
+            detail: severity == .normal
+                ? "核心服务路径可达 · 遥测拒绝断言符合"
+                : "展开高级诊断查看各端点阶段与耗时",
+            severity: severity
+        )
+    }
+
     var timezoneDisplay: DisplayStatus {
         guard let identifier = egress?.geo?.timezone,
               let remote = TimeZone(identifier: identifier) else {
@@ -296,7 +390,7 @@ private final class VM: ObservableObject {
             )
         }
         return OverviewDisplay(
-            title: "全量 TUN · 远程诊断需关注",
+            title: "全量 TUN · 结果需关注",
             detail: "\(assessment.detail) · \(remoteConcerns.joined(separator: "、"))",
             status: .attention
         )
@@ -317,18 +411,50 @@ private final class VM: ObservableObject {
         }
     }
 
-    func setExpectedEgressIPs(_ raw: String) {
-        expectedEgressIPs = Self.parseExpectedIPs(raw)
-        if expectedEgressIPs.isEmpty {
-            UserDefaults.standard.removeObject(forKey: Self.expectedEgressIPKey)
-        } else {
-            UserDefaults.standard.set(expectedEgressIPs.joined(separator: ","), forKey: Self.expectedEgressIPKey)
+    func refreshRoutineStatus() {
+        refreshLocalSnapshot()
+        refreshEgressIdentity()
+    }
+
+    func refreshEgressIdentity() {
+        guard egressIdentityEnabled else { return }
+        egressTask?.cancel()
+        egressGeneration += 1
+        let generation = egressGeneration
+        egressPhase = .loading
+        egressTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await RemoteDiagnosticsService.fetchEgress()
+            guard !Task.isCancelled, generation == egressGeneration else { return }
+            egress = result
+            egressPhase = .ready(result.capturedAt)
         }
     }
 
-    func presentDiagnosticsConsent() {
+    func setExpectedEgressIPs(_ raw: String) {
+        expectedEgressIPs = Self.parseExpectedIPs(raw)
+        if expectedEgressIPs.isEmpty {
+            preferences.removeObject(forKey: Self.expectedEgressIPKey)
+        } else {
+            preferences.set(
+                expectedEgressIPs.joined(separator: ","),
+                forKey: Self.expectedEgressIPKey
+            )
+        }
+    }
+
+    func setDiagnosticsExplanationHidden(_ hidden: Bool) {
+        diagnosticsExplanationHidden = hidden
+        DiagnosticsExplanationPreference.setHidden(hidden, in: preferences)
+    }
+
+    func requestDiagnostics() {
         diagnosticsConsentID = UUID()
-        showsDiagnosticsConsent = true
+        if diagnosticsExplanationHidden {
+            consumeDiagnosticsAuthorization()
+        } else {
+            showsDiagnosticsConsent = true
+        }
     }
 
     func cancelDiagnosticsConsent() {
@@ -336,11 +462,16 @@ private final class VM: ObservableObject {
         showsDiagnosticsConsent = false
     }
 
-    func confirmDiagnosticsConsent(expectedEgress raw: String) {
+    func confirmDiagnosticsConsent(hideFutureExplanation: Bool) {
         guard diagnosticsConsentID != nil, showsDiagnosticsConsent else { return }
-        diagnosticsConsentID = nil
         showsDiagnosticsConsent = false
-        setExpectedEgressIPs(raw)
+        setDiagnosticsExplanationHidden(hideFutureExplanation)
+        consumeDiagnosticsAuthorization()
+    }
+
+    private func consumeDiagnosticsAuthorization() {
+        guard diagnosticsConsentID != nil else { return }
+        diagnosticsConsentID = nil
         startAuthorizedDiagnostics()
     }
 
@@ -350,37 +481,27 @@ private final class VM: ObservableObject {
         diagnosticsGeneration += 1
         let generation = diagnosticsGeneration
         let targets = ProbeTarget.standard
-        let total = targets.count + 4
+        let total = targets.count
         probeResults = [:]
-        egress = nil
         diagnosticsPhase = .running(completed: 0, total: total)
 
         diagnosticsTask = Task { [weak self] in
             guard let self else { return }
-            await withTaskGroup(of: RemoteDiagnosticEvent.self) { group in
-                group.addTask {
-                    .egress(await RemoteDiagnosticsService.fetchEgress())
-                }
+            await withTaskGroup(of: TargetProbeResult.self) { group in
                 for target in targets {
                     group.addTask {
-                        .target(await RemoteDiagnosticsService.probe(target))
+                        await RemoteDiagnosticsService.probe(target)
                     }
                 }
 
                 var completed = 0
-                for await event in group {
+                for await result in group {
                     guard !Task.isCancelled, generation == self.diagnosticsGeneration else {
                         group.cancelAll()
                         return
                     }
-                switch event {
-                case .egress(let result):
-                    self.egress = result
-                    completed += 4
-                    case .target(let result):
-                        self.probeResults[result.id] = result
-                        completed += 1
-                    }
+                    self.probeResults[result.id] = result
+                    completed += 1
                     self.diagnosticsPhase = .running(completed: completed, total: total)
                 }
             }
@@ -427,17 +548,34 @@ private final class VM: ObservableObject {
 
 // MARK: - Content view
 
+private extension Notification.Name {
+    static let proxyPulsePopoverDidShow = Notification.Name(
+        "com.user.proxy-pulse.popover-did-show"
+    )
+}
+
 private struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var vm: VM
     @State private var advancedExpanded = false
     @State private var auxiliaryExpanded = false
     @State private var evidenceExpanded = false
+    @State private var egressDetailsExpanded = false
     @State private var expectedEgressDraft = ""
 
-    init(remoteDiagnosticsEnabled: Bool = true) {
+    init(
+        remoteDiagnosticsEnabled: Bool = true,
+        egressIdentityEnabled: Bool = true,
+        preferences: UserDefaults = .standard,
+        previewEgress: EgressSnapshot? = nil
+    ) {
         _vm = StateObject(
-            wrappedValue: VM(remoteDiagnosticsEnabled: remoteDiagnosticsEnabled)
+            wrappedValue: VM(
+                remoteDiagnosticsEnabled: remoteDiagnosticsEnabled,
+                egressIdentityEnabled: egressIdentityEnabled,
+                preferences: preferences,
+                previewEgress: previewEgress
+            )
         )
     }
 
@@ -449,11 +587,12 @@ private struct ContentView: View {
             ScrollView(.vertical) {
                 LazyVStack(spacing: 12) {
                     overview
-                        .padding(14)
+                        .padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     networkPathSection
-                    actionBar
+                    egressIdentitySection
+                    diagnosticsSection
                     detailSections
                 }
                 .padding(.horizontal, 14)
@@ -462,22 +601,35 @@ private struct ContentView: View {
             }
             .scrollIndicators(.automatic)
         }
-        .frame(width: 384, height: 520)
+        .frame(width: 384, height: 580)
         .background(readabilityWash)
         .foregroundStyle(.primary)
         .sheet(isPresented: $vm.showsDiagnosticsConsent) {
             DiagnosticsConsentView(
-                expectedEgressDraft: $expectedEgressDraft,
                 onCancel: { vm.cancelDiagnosticsConsent() },
-                onStart: {
-                    vm.confirmDiagnosticsConsent(expectedEgress: expectedEgressDraft)
+                onStart: { hideFutureExplanation in
+                    vm.confirmDiagnosticsConsent(
+                        hideFutureExplanation: hideFutureExplanation
+                    )
                 }
             )
         }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .proxyPulsePopoverDidShow)
+        ) { _ in
+            expectedEgressDraft = vm.expectedEgressIPs.joined(separator: ", ")
+            vm.refreshRoutineStatus()
+        }
         .task {
-            if case .idle = vm.localPhase {
-                vm.refreshLocalSnapshot()
+            expectedEgressDraft = vm.expectedEgressIPs.joined(separator: ", ")
+#if DEBUG
+            if ProcessInfo.processInfo.environment[
+                "PROXYPULSE_UI_QA_CONSENT"
+            ] == "1" {
+                try? await Task<Never, Never>.sleep(for: .milliseconds(650))
+                vm.requestDiagnostics()
             }
+#endif
         }
     }
 
@@ -491,12 +643,12 @@ private struct ContentView: View {
             Label("Proxy Pulse", systemImage: "network")
                 .font(.headline)
             Spacer()
-            if vm.localIsLoading {
+            if vm.localIsLoading || vm.egressIsLoading {
                 ProgressView()
                     .controlSize(.small)
             }
             Button {
-                vm.refreshLocalSnapshot()
+                vm.refreshRoutineStatus()
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .frame(width: 14, height: 14)
@@ -504,8 +656,8 @@ private struct ContentView: View {
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .controlSize(.small)
-            .help("刷新本地网络快照")
-            .accessibilityLabel("刷新本地网络快照")
+            .help("刷新网络路径与出口身份")
+            .accessibilityLabel("刷新网络路径与出口身份")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -524,7 +676,7 @@ private struct ContentView: View {
                         .font(.headline)
                     Text(display.detail)
                         .font(.subheadline)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
             }
@@ -549,42 +701,38 @@ private struct ContentView: View {
 
     private var networkPathSection: some View {
         VStack(spacing: 0) {
-            sectionTitle("网络路径")
+            sectionTitle("本地路径")
             ForEach(Array(primaryPathRows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 {
                     hairline
                 }
                 statusRow(row)
             }
-            if !primaryPathRows.isEmpty {
-                hairline
-            }
-            egressRow
-            hairline
-            displayStatusRow(label: "核心服务", status: vm.serviceDisplay)
-            hairline
-            displayStatusRow(label: "遥测拒绝", status: vm.telemetryDisplay)
         }
     }
 
     private func statusRow(_ row: NetworkStatusRow) -> some View {
-        LabeledContent {
-            HStack(spacing: 5) {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(row.value)
-                        .monospacedDigit()
-                    if let detail = row.detail {
-                        Text(detail)
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(row.label)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 10)
+                Text(row.value)
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Image(systemName: rowSymbol(row.severity))
                     .foregroundStyle(rowColor(row.severity))
                     .accessibilityHidden(true)
             }
-        } label: {
-            Text(row.label)
+            if let detail = pathSummaryDetail(row) {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary(
@@ -594,33 +742,42 @@ private struct ContentView: View {
             severity: row.severity
         ))
         .font(.callout)
-        .padding(.vertical, 8)
-        .frame(minHeight: 36)
+        .padding(.vertical, 7)
+        .frame(minHeight: 40)
     }
 
-    private var egressRow: some View {
-        displayStatusRow(label: "出口身份", status: vm.egressDisplay)
+    private func pathSummaryDetail(_ row: NetworkStatusRow) -> String? {
+        guard let detail = row.detail, !detail.isEmpty else { return nil }
+        let readable = detail
+            .replacingOccurrences(of: "scutil --nwi（辅助）", with: "系统网络状态（辅助）")
+            .replacingOccurrences(of: "scutil --nwi", with: "系统网络状态")
+            .replacingOccurrences(of: "scutil --nc status", with: "已连接网络服务")
+            .replacingOccurrences(of: "scutil --dns", with: "系统 DNS 配置")
+        return "证据 · \(readable)"
     }
 
     private func displayStatusRow(label: String, status: DisplayStatus) -> some View {
-        LabeledContent {
-            HStack(spacing: 5) {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(status.text)
-                        .monospacedDigit()
-                    if let detail = status.detail {
-                        Text(detail)
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.trailing)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(label)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 10)
+                Text(status.text)
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
                 Image(systemName: rowSymbol(status.severity))
                     .foregroundStyle(rowColor(status.severity))
                     .accessibilityHidden(true)
             }
-        } label: {
-            Text(label)
+            if let detail = status.detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary(
@@ -630,8 +787,91 @@ private struct ContentView: View {
             severity: status.severity
         ))
         .font(.callout)
-        .padding(.vertical, 8)
-        .frame(minHeight: 36)
+        .padding(.vertical, 7)
+        .frame(minHeight: 40)
+    }
+
+    private var egressIdentitySection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            sectionTitle("出口身份")
+
+            let status = vm.egressDisplay
+            HStack(alignment: .top, spacing: 10) {
+                if vm.egressIsLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 18, height: 18)
+                } else {
+                    Image(systemName: rowSymbol(status.severity))
+                        .foregroundStyle(rowColor(status.severity))
+                        .font(.title3)
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(status.text)
+                        .font(.headline)
+                        .monospacedDigit()
+                    if let detail = status.detail {
+                        Text(detail)
+                            .font(.callout)
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(egressUpdateDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 8)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilitySummary(
+                label: "出口身份",
+                value: status.text,
+                detail: status.detail,
+                severity: status.severity
+            ))
+
+            hairline
+
+            disclosureHeader(
+                title: "来源与连接说明",
+                systemImage: "point.3.connected.trianglepath.dotted",
+                isExpanded: egressDetailsExpanded,
+                detail: "2 来源 · IPv4 / IPv6"
+            ) {
+                withAnimation(.snappy(duration: 0.22)) {
+                    egressDetailsExpanded.toggle()
+                }
+            }
+            if egressDetailsExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    egressIdentityDetails
+                }
+                .padding(.leading, 25)
+                .padding(.trailing, 2)
+                .padding(.bottom, 10)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private var egressUpdateDetail: String {
+        if let capturedAt = vm.egress?.capturedAt {
+            return "常规校验 · \(capturedAt.formatted(date: .omitted, time: .shortened))"
+        }
+        return "常规校验 · ipapi.co + api.ipify.org"
+    }
+
+    private var diagnosticsSection: some View {
+        VStack(spacing: 0) {
+            sectionTitle("目标状态")
+            displayStatusRow(label: "网络诊断", status: vm.diagnosticsSummaryDisplay)
+            hairline
+            diagnosticsAction
+        }
     }
 
     private var detailSections: some View {
@@ -640,7 +880,7 @@ private struct ContentView: View {
                 title: "高级诊断",
                 systemImage: "waveform.path.ecg",
                 isExpanded: advancedExpanded,
-                detail: "4 出口请求 · 5 核心服务 · 2 遥测拒绝"
+                detail: "5 核心服务 · 2 遥测拒绝"
             ) {
                 withAnimation(.snappy(duration: 0.22)) {
                     advancedExpanded.toggle()
@@ -680,18 +920,6 @@ private struct ContentView: View {
         }
     }
 
-    private var actionBar: some View {
-        HStack(spacing: 10) {
-            if let capturedAt = vm.snapshot?.capturedAt {
-                Text("更新 \(capturedAt.formatted(date: .omitted, time: .shortened))")
-                    .font(.caption)
-                    .foregroundStyle(.primary.opacity(0.74))
-            }
-            Spacer(minLength: 8)
-            diagnosticsAction
-        }
-    }
-
     @ViewBuilder
     private var diagnosticsAction: some View {
         if vm.diagnosticsIsRunning {
@@ -706,90 +934,137 @@ private struct ContentView: View {
                 .buttonStyle(.glass)
                 .controlSize(.small)
             }
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
             Button {
-                expectedEgressDraft = vm.expectedEgressIPs.joined(separator: ", ")
-                vm.presentDiagnosticsConsent()
+                vm.requestDiagnostics()
             } label: {
-                Label("网络诊断…", systemImage: "waveform.path.ecg")
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform.path.ecg")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("网络诊断…")
+                            .foregroundStyle(.primary)
+                        Text(
+                            vm.diagnosticsExplanationHidden
+                                ? "直接运行 7 个固定端点"
+                                : "首次运行前显示端点与隐私说明"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+                .padding(.vertical, 8)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .accessibilityLabel("运行网络诊断")
         }
     }
 
     @ViewBuilder
-    private var advancedDiagnostics: some View {
+    private var egressIdentityDetails: some View {
+        Text("请求 URL 固定。连接地址由 DNS/CDN 与 TUN Fake‑IP 映射动态分配，解析刷新后可能变化；公网出口身份取自服务响应体。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
         if let egress = vm.egress {
-            Text("出口来源（沿用 GitHub 旧版 URL）")
-                .font(.caption)
-                .foregroundStyle(.primary)
-            Text("来源 URL 固定；公网出口取自服务响应体。TUN 连接目标由 DNS/CDN 与 Fake-IP 映射动态分配，因此可能变化。")
-                .font(.caption)
-                .foregroundStyle(.primary)
             ForEach([egress.ipv4, egress.ipv6]) { family in
-                LabeledContent(family.family == .ipv4 ? "IPv4" : "IPv6") {
-                    Text(egressStateText(family))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(
+                    "\(family.family == .ipv4 ? "IPv4" : "IPv6") · \(egressStateText(family))"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
                 ForEach(family.observations) { observation in
-                    LabeledContent {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            if let ip = observation.ip {
-                                Text("公网出口 \(ip)")
-                                    .font(.callout)
-                                    .monospacedDigit()
-                            } else {
-                                Text(observation.error ?? "无结果")
-                                    .font(.callout)
-                            }
-                            if let remoteAddress = observation.remoteAddress {
-                                Text("\(transportAddressLabel(remoteAddress)) \(remoteAddress)")
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.primary)
-                            }
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(observation.name)
-                                .font(.callout)
-                            if let sourceURL = egressSourceURL(observation) {
-                                Text(sourceURL)
-                                    .font(.caption)
-                                    .foregroundStyle(.primary)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
+                    egressObservationRow(observation)
                 }
             }
+
             if let geo = egress.geo {
-                Text("出口资料")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 4)
                 let location = [geo.city, geo.region, geo.country_name]
                     .compactMap { $0 }
                     .joined(separator: ", ")
-                if !location.isEmpty {
-                    LabeledContent("位置", value: location)
-                }
-                if let organization = geo.org {
-                    LabeledContent("网络", value: organization)
-                }
-                if let timezone = geo.timezone {
-                    LabeledContent("IP 时区", value: timezone)
+                let profile = [
+                    location.isEmpty ? nil : location,
+                    geo.org,
+                    geo.timezone,
+                ].compactMap { $0 }.joined(separator: " · ")
+                if !profile.isEmpty {
+                    Text(profile)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         } else {
-            Text("运行网络诊断后显示出口与目标结果。")
-                .font(.callout)
+            Text(vm.egressIsLoading ? "正在读取两个既定出口来源…" : "出口结果待刷新。")
+                .font(.caption)
                 .foregroundStyle(.secondary)
         }
 
+        Divider()
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text("允许的出口 IP")
+                .font(.caption.weight(.semibold))
+            HStack(spacing: 6) {
+                TextField("多个 IP 可用逗号分隔", text: $expectedEgressDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        vm.setExpectedEgressIPs(expectedEgressDraft)
+                    }
+                Button("保存") {
+                    vm.setExpectedEgressIPs(expectedEgressDraft)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            }
+            Text("留空时记录身份；填写后常规校验会核对出口策略。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func egressObservationRow(
+        _ observation: EgressSourceObservation
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(observation.name)
+                    .font(.callout)
+                Spacer(minLength: 8)
+                Text(observation.ip ?? observation.error ?? "无结果")
+                    .font(.callout.weight(.medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            if let sourceURL = egressSourceURL(observation) {
+                Text(sourceURL)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if let remoteAddress = observation.remoteAddress {
+                Text("\(transportAddressLabel(remoteAddress)) \(remoteAddress)")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var advancedDiagnostics: some View {
         let serviceResults = vm.probeResults.values.filter { $0.target.role == .service }
         if !serviceResults.isEmpty {
             Text("核心服务（预期可达）")
@@ -801,6 +1076,10 @@ private struct ContentView: View {
                     probeRow(result)
                 }
             }
+        } else {
+            Text("网络诊断后显示 5 个核心服务与 2 个遥测拒绝断言。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
 
         let telemetryResults = vm.probeResults.values.filter { $0.target.role == .telemetry }
@@ -1023,6 +1302,19 @@ private struct ContentView: View {
 
     @ViewBuilder
     private var auxiliaryConfiguration: some View {
+        Toggle(
+            "诊断前显示说明",
+            isOn: Binding(
+                get: { !vm.diagnosticsExplanationHidden },
+                set: { vm.setDiagnosticsExplanationHidden(!$0) }
+            )
+        )
+        Text("开启后，每次点击网络诊断都会先显示固定端点、可见数据与超时说明。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        Divider()
+
         if let snapshot = vm.snapshot {
             if snapshot.secondaryTunnels.isEmpty {
                 LabeledContent("辅助 TUN", value: "无")
@@ -1291,72 +1583,75 @@ private struct ContentView: View {
 // MARK: - Diagnostics consent
 
 private struct DiagnosticsConsentView: View {
-    @Binding var expectedEgressDraft: String
+    @State private var hideFutureExplanation = false
+    @State private var endpointsExpanded = false
     let onCancel: () -> Void
-    let onStart: () -> Void
+    let onStart: (Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label("运行网络诊断", systemImage: "waveform.path.ecg")
                 .font(.title3.weight(.semibold))
 
-            Text("本次包含 4 个出口请求、5 个核心服务探针和 2 个遥测拒绝断言。远程服务会看到当前出口 IP、请求目标和请求时间，全部任务会在 10 秒内收口。")
+            Text("本次将访问 5 个核心服务和 2 个遥测拒绝端点。每项使用最小 HEAD 请求，远程服务会看到当前出口 IP、请求目标与请求时间，全部任务会在 10 秒内收口。")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    endpointGroup(
-                        title: "出口来源 · 两来源 × IPv4/IPv6",
-                        urls: RemoteDiagnosticsService.egressSources.map { $0.url.absoluteString }
-                    )
-                    Text("GitHub 旧版由 ipapi 主请求、ipify 失败回退；当前沿用两条精确 URL，并让每条来源分别验证 IPv4 与 IPv6。")
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup(isExpanded: $endpointsExpanded) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        endpointGroup(
+                            title: "核心服务 · 预期可达",
+                            urls: ProbeTarget.serviceTargets.map { $0.url.absoluteString }
+                        )
 
-                    endpointGroup(
-                        title: "核心服务 · 预期可达",
-                        urls: ProbeTarget.serviceTargets.map { $0.url.absoluteString }
-                    )
-
-                    endpointGroup(
-                        title: "遥测拒绝 · 预期传输失败",
-                        urls: ProbeTarget.telemetryTargets.map { $0.url.absoluteString }
-                    )
-                    Text("旧版将 8 个域名平铺为可达性探针，因此曾包含 code.claude.com。当前契约拆分为 5 个核心服务可达性断言与 2 个遥测拒绝断言，Claude Code 条目随之移除。Statsig 与 Sentry 只执行最小 HEAD 请求；HTTP 可达会标记为需要核对。")
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("允许的出口 IP")
-                            .font(.headline)
-                        TextField("可填写多个 IP，以逗号分隔", text: $expectedEgressDraft)
-                            .textFieldStyle(.roundedBorder)
-                        Text("留空时记录出口；填写后校验出口策略。")
+                        endpointGroup(
+                            title: "遥测拒绝 · 预期传输失败",
+                            urls: ProbeTarget.telemetryTargets.map { $0.url.absoluteString }
+                        )
+                        Text("旧版 8 项平铺清单包含 code.claude.com。当前固定清单由 5 个核心服务可达性断言与 2 个遥测拒绝断言组成；Claude Code 无独立策略断言。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .frame(maxHeight: 160)
+                .padding(.top, 8)
+            } label: {
+                Text("查看 7 个固定端点")
+                    .font(.callout.weight(.medium))
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("以后直接开始网络诊断", isOn: $hideFutureExplanation)
+                Text("启用后，后续点击会直接运行同一组 7 个端点；“辅助配置”可恢复本说明。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             HStack {
                 Spacer()
                 Button("取消", role: .cancel, action: onCancel)
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .keyboardShortcut(.cancelAction)
-                Button("开始诊断", action: onStart)
-                    .buttonStyle(.glassProminent)
-                    .keyboardShortcut(.defaultAction)
+                Button("开始诊断") {
+                    onStart(hideFutureExplanation)
+                }
+                .buttonStyle(.bordered)
+                .fontWeight(.semibold)
             }
         }
         .padding(20)
-        .frame(width: 460, height: 560)
+        .frame(
+            width: 440,
+            height: endpointsExpanded ? 470 : 300,
+            alignment: .topLeading
+        )
+        .animation(.snappy(duration: 0.22), value: endpointsExpanded)
     }
 
     private func endpointGroup(title: String, urls: [String]) -> some View {
@@ -1418,6 +1713,54 @@ private struct GlassPreviewBackdrop: View {
     }
 }
 
+private extension EgressSnapshot {
+    static var visualFixture: EgressSnapshot {
+        EgressSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 1_788_000_000),
+            observations: [
+                EgressSourceObservation(
+                    id: "ipapi-ipv4",
+                    name: "ipapi.co",
+                    requestedFamily: .ipv4,
+                    ip: "203.0.113.24",
+                    remoteAddress: "198.18.0.8"
+                ),
+                EgressSourceObservation(
+                    id: "ipify-ipv4",
+                    name: "api.ipify.org",
+                    requestedFamily: .ipv4,
+                    ip: "203.0.113.24",
+                    remoteAddress: "198.18.0.9"
+                ),
+                EgressSourceObservation(
+                    id: "ipapi-ipv6",
+                    name: "ipapi.co",
+                    requestedFamily: .ipv6,
+                    ip: "2001:db8:24::1",
+                    remoteAddress: "::ffff:198.18.0.8"
+                ),
+                EgressSourceObservation(
+                    id: "ipify-ipv6",
+                    name: "api.ipify.org",
+                    requestedFamily: .ipv6,
+                    ip: "2001:db8:24::1",
+                    remoteAddress: "::ffff:198.18.0.9"
+                ),
+            ],
+            consensusIP: nil,
+            isConsistent: false,
+            geo: IPGeo(
+                ip: "203.0.113.24",
+                city: "Los Angeles",
+                region: "California",
+                country_name: "United States",
+                org: "Visual QA Network",
+                timezone: "America/Los_Angeles"
+            )
+        )
+    }
+}
+
 @MainActor
 private final class GlassPreviewBackdropWindow: NSWindow {
     let popoverAnchor = NSButton(title: "原生菜单锚点", target: nil, action: nil)
@@ -1459,7 +1802,7 @@ private final class GlassPreviewBackdropWindow: NSWindow {
 
 @MainActor
 private final class AppDel: NSObject, NSApplicationDelegate {
-    private static let popoverSize = NSSize(width: 384, height: 520)
+    private static let popoverSize = NSSize(width: 384, height: 580)
 
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
@@ -1470,8 +1813,12 @@ private final class AppDel: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
 #if DEBUG
         let runsVisualQA = ProcessInfo.processInfo.environment["PROXYPULSE_UI_QA"] == "1"
+        let runsLiveEgressQA = ProcessInfo.processInfo.environment[
+            "PROXYPULSE_UI_QA_LIVE_EGRESS"
+        ] == "1"
 #else
         let runsVisualQA = false
+        let runsLiveEgressQA = false
 #endif
         statusItem = NSStatusBar.system.statusItem(withLength: 22)
         if let button = statusItem.button {
@@ -1485,9 +1832,31 @@ private final class AppDel: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
+        #if DEBUG
+        let previewPreferences: UserDefaults
+        let previewEgress: EgressSnapshot?
+        if runsVisualQA {
+            let suiteName = "com.user.proxy-pulse.visualqa.preferences"
+            previewPreferences = UserDefaults(suiteName: suiteName) ?? .standard
+            previewPreferences.removePersistentDomain(forName: suiteName)
+            previewEgress = runsLiveEgressQA ? nil : .visualFixture
+        } else {
+            previewPreferences = .standard
+            previewEgress = nil
+        }
+        #else
+        let previewPreferences = UserDefaults.standard
+        let previewEgress: EgressSnapshot? = nil
+        #endif
+
         let popover = NSPopover()
         popover.contentViewController = NSHostingController(
-            rootView: ContentView(remoteDiagnosticsEnabled: !runsVisualQA)
+            rootView: ContentView(
+                remoteDiagnosticsEnabled: !runsVisualQA,
+                egressIdentityEnabled: !runsVisualQA || runsLiveEgressQA,
+                preferences: previewPreferences,
+                previewEgress: previewEgress
+            )
         )
         popover.contentSize = Self.popoverSize
         popover.behavior = .transient
@@ -1515,7 +1884,17 @@ private final class AppDel: NSObject, NSApplicationDelegate {
             guard !popoverHasAttachedSheet else { return }
             popover.performClose(sender)
         } else {
-            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            showPopover(relativeTo: sender)
+        }
+    }
+
+    private func showPopover(relativeTo sender: NSView) {
+        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(
+                name: .proxyPulsePopoverDidShow,
+                object: nil
+            )
         }
     }
 
@@ -1560,7 +1939,7 @@ private final class AppDel: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            showPopover(relativeTo: sender)
         }
     }
 #endif

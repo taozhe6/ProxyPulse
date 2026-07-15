@@ -4,6 +4,20 @@ import Testing
 
 @Suite("Remote diagnostics")
 struct RemoteDiagnosticsTests {
+    @Test("diagnostics explanation preference persists and can be restored")
+    func diagnosticsExplanationPreference() throws {
+        let suiteName = "ProxyPulseTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.removePersistentDomain(forName: suiteName)
+
+        #expect(!DiagnosticsExplanationPreference.isHidden(in: defaults))
+        DiagnosticsExplanationPreference.setHidden(true, in: defaults)
+        #expect(DiagnosticsExplanationPreference.isHidden(in: defaults))
+        DiagnosticsExplanationPreference.setHidden(false, in: defaults)
+        #expect(!DiagnosticsExplanationPreference.isHidden(in: defaults))
+    }
+
     @Test("two matching egress sources form a verified consensus")
     func matchingEgressSources() {
         let capturedAt = Date(timeIntervalSince1970: 1_700_000_000)
