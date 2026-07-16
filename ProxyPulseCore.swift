@@ -545,6 +545,7 @@ public struct NetworkSnapshot: Equatable, Sendable {
     public let capturedAt: Date
     public let primaryTunnel: TunnelService?
     public let secondaryTunnels: [TunnelService]
+    public let unverifiedTunnels: [TunnelService]
     public let ipv4: AddressFamilySnapshot
     public let ipv6: AddressFamilySnapshot
     public let dns: DNSSnapshot
@@ -561,6 +562,7 @@ public struct NetworkSnapshot: Equatable, Sendable {
         capturedAt: Date,
         primaryTunnel: TunnelService?,
         secondaryTunnels: [TunnelService],
+        unverifiedTunnels: [TunnelService],
         ipv4: AddressFamilySnapshot,
         ipv6: AddressFamilySnapshot,
         dns: DNSSnapshot,
@@ -576,6 +578,7 @@ public struct NetworkSnapshot: Equatable, Sendable {
         self.capturedAt = capturedAt
         self.primaryTunnel = primaryTunnel
         self.secondaryTunnels = secondaryTunnels
+        self.unverifiedTunnels = unverifiedTunnels
         self.ipv4 = ipv4
         self.ipv6 = ipv6
         self.dns = dns
@@ -601,11 +604,13 @@ public enum NetworkSnapshotParser {
         let services = parseTunnelServices(
             list: evidence.networkServices.standardOutput,
             statuses: evidence.tunnelStatuses
-        )
+        ).map { enrichTunnelService($0, interfaces: evidence.interfaces) }
         let primary = selectPrimaryTunnel(from: services, routes: route4 + route6)
-        let secondary = services.filter {
+        let auxiliaryCandidates = services.filter {
             $0.state == .connected && $0.id != primary?.id
         }
+        let secondary = auxiliaryCandidates.filter { $0.interfaceName != nil }
+        let unverified = auxiliaryCandidates.filter { $0.interfaceName == nil }
         let ipv4Auxiliary = networkInformation.ipv4
             .filter { $0.isReachable && $0.hasReachabilityEvidence && $0.address != nil }
             .map(\.name)
@@ -685,6 +690,7 @@ public enum NetworkSnapshotParser {
             capturedAt: capturedAt,
             primaryTunnel: primary,
             secondaryTunnels: secondary,
+            unverifiedTunnels: unverified,
             ipv4: ipv4,
             ipv6: ipv6,
             dns: DNSSnapshot(
@@ -1117,6 +1123,54 @@ public enum NetworkSnapshotParser {
             service.interfaceName.map(routedInterfaces.contains) ?? false
         }
         return routeMatches.count == 1 ? routeMatches[0] : nil
+    }
+
+    private static func enrichTunnelService(
+        _ service: TunnelService,
+        interfaces: [NetworkInterface]
+    ) -> TunnelService {
+        guard service.interfaceName == nil,
+              isTailscaleService(service),
+              let interfaceName = tailscaleInterface(in: interfaces) else {
+            return service
+        }
+        return TunnelService(
+            id: service.id,
+            name: service.name,
+            provider: service.provider,
+            enabled: service.enabled,
+            state: service.state,
+            interfaceName: interfaceName,
+            isPrimaryInterface: service.isPrimaryInterface,
+            includesAllNetworks: service.includesAllNetworks,
+            serverAddress: service.serverAddress
+        )
+    }
+
+    private static func isTailscaleService(_ service: TunnelService) -> Bool {
+        [service.name, service.provider]
+            .compactMap { $0?.lowercased() }
+            .contains { $0.contains("tailscale") }
+    }
+
+    private static func tailscaleInterface(in interfaces: [NetworkInterface]) -> String? {
+        let candidates = interfaces.filter { interface in
+            interface.isUp
+                && interface.isRunning
+                && interface.isPointToPoint
+                && isTunnelInterface(interface.name)
+                && interface.addresses.contains(where: isTailscaleIPv6Address)
+        }
+        guard candidates.count == 1 else { return nil }
+        return candidates[0].name
+    }
+
+    private static func isTailscaleIPv6Address(_ raw: String) -> Bool {
+        let address = raw.split(separator: "%", maxSplits: 1).first.map(String.init) ?? raw
+        var ipv6 = in6_addr()
+        guard address.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1 else { return false }
+        let bytes = withUnsafeBytes(of: &ipv6) { Array($0) }
+        return bytes.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0])
     }
 
     private static func assessPath(

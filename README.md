@@ -5,7 +5,7 @@ macOS 菜单栏全量 TUN 只读诊断工具。它通过系统网络证据识别
 ## 核心诊断
 
 - **主 TUN 识别**：综合 Network Service、`IsPrimaryInterface`、默认路由、目标有效路由与系统网络状态，动态识别 Shadowrocket 等主 TUN。
-- **辅助 TUN 识别**：将 Tailscale 等并行 Network Extension 单列展示，保留各自接口与连接证据。
+- **辅助 TUN 识别**：将 Tailscale 等并行 Network Extension 单列展示；接口或 Tailnet 地址形成数据通道证据，只有系统 `Connected` 的空会话进入“待确认”。
 - **IPv4 / IPv6 / DNS 分层**：IPv6 采用有效路由、`scutil --nwi`、IPv6 路由表和接口地址组成辅助证据链；Fake-IP 解析结果作为 DNS 信息呈现。
 - **捕获与出口分离**：TUN 捕获状态描述流量入口，出口身份描述公网结果，可识别 TUN 内 `DIRECT` 与 `PROXY` 策略产生的不同出口。
 - **出口策略校验**：沿用 GitHub 旧版的 `ipapi.co/json/` 与 `api.ipify.org?format=json`；打开面板或点击刷新时分别强制 IPv4 与 IPv6，两个地址族独立呈现 verified、partial、inconsistent 与 unavailable，并支持多个允许 IP。

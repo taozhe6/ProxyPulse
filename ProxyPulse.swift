@@ -1297,7 +1297,7 @@ private struct ContentView: View {
 
     private var auxiliarySummary: String {
         guard let snapshot = vm.snapshot else { return "本地证据" }
-        return "\(snapshot.secondaryTunnels.count) TUN · \(snapshot.proxyAssets.count) 资产 · \(snapshot.listeners.count) 监听"
+        return "\(snapshot.secondaryTunnels.count) TUN · \(snapshot.unverifiedTunnels.count) 待确认 · \(snapshot.proxyAssets.count) 资产"
     }
 
     @ViewBuilder
@@ -1316,13 +1316,19 @@ private struct ContentView: View {
         Divider()
 
         if let snapshot = vm.snapshot {
-            if snapshot.secondaryTunnels.isEmpty {
+            if snapshot.secondaryTunnels.isEmpty && snapshot.unverifiedTunnels.isEmpty {
                 LabeledContent("辅助 TUN", value: "无")
             } else {
                 ForEach(snapshot.secondaryTunnels) { tunnel in
                     LabeledContent(tunnel.name) {
                         Text(tunnel.interfaceName ?? "接口未公开")
                             .monospacedDigit()
+                    }
+                }
+                ForEach(snapshot.unverifiedTunnels) { tunnel in
+                    LabeledContent(tunnel.name) {
+                        Text("扩展已连接 · 数据通道待确认")
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

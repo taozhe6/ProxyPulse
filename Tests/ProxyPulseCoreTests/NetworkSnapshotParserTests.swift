@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Network snapshot parser")
 struct NetworkSnapshotParserTests {
-    @Test("Shadowrocket is primary and Tailscale remains a secondary service without an interface")
+    @Test("a connected Tailscale extension without an interface remains unverified")
     func primaryAndSecondaryTunnels() {
         let folder = "shadowrocket-primary-tailscale-secondary"
         let missingIPv6 = CommandResult(
@@ -34,9 +34,8 @@ struct NetworkSnapshotParserTests {
 
         #expect(snapshot.primaryTunnel?.name == "Shadowrocket")
         #expect(snapshot.primaryTunnel?.interfaceName == "utun7")
-        #expect(snapshot.secondaryTunnels.count == 1)
-        #expect(snapshot.secondaryTunnels.first?.name == "Tailscale")
-        #expect(snapshot.secondaryTunnels.first?.interfaceName == nil)
+        #expect(snapshot.secondaryTunnels.isEmpty)
+        #expect(snapshot.unverifiedTunnels.map(\.name) == ["Tailscale"])
         #expect(snapshot.ipv4.path == .tunneled(interface: "utun7"))
         #expect(snapshot.ipv6.path == .tunneled(interface: "utun7"))
         #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi", "scutil --nc status"])
@@ -49,6 +48,73 @@ struct NetworkSnapshotParserTests {
         let assessment = NetworkAssessment.evaluate(snapshot)
         #expect(assessment.captureMode == .fullTunnel)
         #expect(assessment.overview == .healthy)
+    }
+
+    @Test("a Tailscale address verifies the auxiliary data plane")
+    func tailscaleAddressVerifiesAuxiliaryTunnel() {
+        let evidence = NetworkRawEvidence(
+            networkServices: CommandResult(standardOutput: """
+            Available network connection services in the current set (*=enabled):
+            * (Connected) SHADOW VPN (com.liguangming.Shadowrocket) "Shadowrocket" [VPN:com.liguangming.Shadowrocket]
+            * (Connected) TAILSCALE VPN (io.tailscale.ipn.macos) "Tailscale" [VPN:io.tailscale.ipn.macos]
+            """),
+            tunnelStatuses: [
+                "SHADOW": CommandResult(standardOutput: "Connected\nInterfaceName : utun7\nIsPrimaryInterface : 1\n"),
+                "TAILSCALE": CommandResult(standardOutput: "Connected\nIsPrimaryInterface : 0\n"),
+            ],
+            ipv4Routes: ["default": CommandResult(standardOutput: "interface: utun7\n")],
+            ipv6Routes: [:],
+            dns: CommandResult(),
+            systemProxy: FixtureSupport.emptyProxy,
+            interfaces: [
+                NetworkInterface(
+                    name: "utun4",
+                    isUp: true,
+                    isRunning: true,
+                    isPointToPoint: true,
+                    isLoopback: false,
+                    addresses: ["100.101.102.103", "fd7a:115c:a1e0::1234"]
+                ),
+            ]
+        )
+
+        let snapshot = NetworkSnapshotParser.parse(evidence)
+
+        #expect(snapshot.secondaryTunnels.map(\.name) == ["Tailscale"])
+        #expect(snapshot.secondaryTunnels.first?.interfaceName == "utun4")
+        #expect(snapshot.unverifiedTunnels.isEmpty)
+    }
+
+    @Test("a generic CGNAT address does not verify a Tailscale data plane")
+    func genericCGNATAddressRemainsUnverified() {
+        let evidence = NetworkRawEvidence(
+            networkServices: CommandResult(standardOutput: """
+            Available network connection services in the current set (*=enabled):
+            * (Connected) TAILSCALE VPN (io.tailscale.ipn.macos) "Tailscale" [VPN:io.tailscale.ipn.macos]
+            """),
+            tunnelStatuses: [
+                "TAILSCALE": CommandResult(standardOutput: "Connected\nIsPrimaryInterface : 0\n"),
+            ],
+            ipv4Routes: [:],
+            ipv6Routes: [:],
+            dns: CommandResult(),
+            systemProxy: FixtureSupport.emptyProxy,
+            interfaces: [
+                NetworkInterface(
+                    name: "utun4",
+                    isUp: true,
+                    isRunning: true,
+                    isPointToPoint: true,
+                    isLoopback: false,
+                    addresses: ["100.101.102.103"]
+                ),
+            ]
+        )
+
+        let snapshot = NetworkSnapshotParser.parse(evidence)
+
+        #expect(snapshot.secondaryTunnels.isEmpty)
+        #expect(snapshot.unverifiedTunnels.map(\.name) == ["Tailscale"])
     }
 
     @Test("route text reporting not in table is a failed observation even with exit zero")

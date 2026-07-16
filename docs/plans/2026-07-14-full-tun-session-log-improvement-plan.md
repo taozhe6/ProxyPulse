@@ -37,7 +37,7 @@ GitHub 默认分支 `taozhe6/ProxyPulse@726621b` 是旧版远程端点的权威�
 
 - Shadowrocket 已连接，`IsPrimaryInterface=1`，主接口为 `utun7`。
 - IPv4 默认路由与首选 DNS 经 `utun7`；DNS 地址位于 `198.18.0.0/15` Fake-IP 网段。
-- Tailscale 同时在线，`IsPrimaryInterface=0`，属于辅助 TUN。
+- Tailscale Network Extension 可处于系统 `Connected`、应用后端 `NeedsLogin` 的空会话；接口或 Tailnet 地址负责确认辅助 TUN 数据通道。
 - `scutil --proxy` 只含 `FTPPassive`；进程环境与 `launchctl` 常见代理变量为空。
 - Shadowrocket 的 `1082` 监听仅绑定 `127.0.0.1` 与 `::1`。
 - IPv6 同时出现物理接口和多个 `utun` 路由信号，需要独立做有效路由与出口验真。
@@ -97,7 +97,7 @@ GitHub 默认分支 `taozhe6/ProxyPulse@726621b` 是旧版远程端点的权威�
 2. 用 `scutil --nc list` 枚举已连接 Network Service；对每个服务读取 `scutil --nc status <service>`，提取 `IsPrimaryInterface`、`InterfaceName`、`ServerAddress`、`TunnelIncludeAllNetworksKey` 和连接状态。
 3. 用 `route -n get default`、多个代表性 IPv4 目标路由与 `scutil --nwi` 交叉确认主接口。
 4. IPv6 使用默认路由、多个代表性 IPv6 目标路由、`netstat -rn -f inet6` 与 reachability 交叉确认。
-5. `IsPrimaryInterface=1` 且关键目标的有效路由一致时，服务进入 `primaryTunnel`；其余已连接服务进入 `secondaryTunnels`。
+5. `IsPrimaryInterface=1` 且关键目标的有效路由一致时，服务进入 `primaryTunnel`；其余已连接服务由接口或隧道地址确认后进入 `secondaryTunnels`，仅有系统会话状态的服务进入 `unverifiedTunnels`。
 6. 双 `/1`、多默认路由和 split route 依靠具体目标路由消歧。
 7. 接口名动态读取，界面与测试均不写死 `utun7`。
 

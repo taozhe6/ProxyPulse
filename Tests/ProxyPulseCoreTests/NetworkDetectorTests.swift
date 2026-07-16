@@ -109,7 +109,8 @@ struct NetworkDetectorTests {
         let snapshot = await detector.capture()
 
         #expect(snapshot.primaryTunnel?.name == "Shadowrocket")
-        #expect(snapshot.secondaryTunnels.map(\.name) == ["Tailscale"])
+        #expect(snapshot.secondaryTunnels.isEmpty)
+        #expect(snapshot.unverifiedTunnels.map(\.name) == ["Tailscale"])
         #expect(snapshot.ipv4.path == .tunneled(interface: "utun7"))
         #expect(snapshot.ipv6.path == .tunneled(interface: "utun7"))
         #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi", "scutil --nc status"])
