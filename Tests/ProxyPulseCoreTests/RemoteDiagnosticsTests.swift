@@ -4,6 +4,31 @@ import Testing
 
 @Suite("Remote diagnostics")
 struct RemoteDiagnosticsTests {
+    @Test("allowed egress addresses persist and reload after saving")
+    func expectedEgressPreferencePersists() throws {
+        let suiteName = "ProxyPulseTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.removePersistentDomain(forName: suiteName)
+
+        defaults.set("198.51.100.8, 2001:db8::8", forKey: ExpectedEgressPreference.key)
+        #expect(ExpectedEgressPreference.load(from: defaults) == [
+            "198.51.100.8",
+            "2001:db8::8",
+        ])
+
+        let persisted = ExpectedEgressPreference.save(
+            "203.0.113.9，2001:db8::9；203.0.113.9",
+            to: defaults
+        )
+        #expect(persisted == ["203.0.113.9", "2001:db8::9"])
+        #expect(defaults.stringArray(forKey: ExpectedEgressPreference.key) == persisted)
+        #expect(ExpectedEgressPreference.load(from: defaults) == persisted)
+
+        #expect(ExpectedEgressPreference.save("  ", to: defaults).isEmpty)
+        #expect(defaults.object(forKey: ExpectedEgressPreference.key) == nil)
+    }
+
     @Test("diagnostics explanation preference persists and can be restored")
     func diagnosticsExplanationPreference() throws {
         let suiteName = "ProxyPulseTests.\(UUID().uuidString)"

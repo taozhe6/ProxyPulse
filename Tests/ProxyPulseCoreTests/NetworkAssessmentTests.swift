@@ -57,6 +57,42 @@ struct NetworkAssessmentTests {
         #expect(assessment.statusRows.first(where: { $0.id == "ipv6" })?.severity == .attention)
     }
 
+    @Test("Include All Networks does not add a main status row")
+    func captureScopeStaysOutOfMainRows() {
+        let evidence = NetworkRawEvidence(
+            networkServices: CommandResult(standardOutput: """
+            * (Connected) PRIMARY VPN --> VPN "Primary VPN" [VPN:example.primary]
+            """),
+            tunnelStatuses: [
+                "PRIMARY": CommandResult(standardOutput: """
+                Connected
+                InterfaceName : utun7
+                IsPrimaryInterface : 1
+                TunnelIncludeAllNetworksKey : 0
+                """),
+            ],
+            ipv4Routes: ["default": CommandResult(standardOutput: "interface: utun7\n")],
+            ipv6Routes: [
+                "default": CommandResult(
+                    standardError: "route: writing to routing socket: not in table\n",
+                    terminationStatus: 0
+                ),
+            ],
+            dns: CommandResult(standardOutput: """
+            resolver #1
+              nameserver[0] : 198.18.0.2
+              if_index : 7 (utun7)
+            """),
+            systemProxy: FixtureSupport.emptyProxy
+        )
+
+        let assessment = NetworkAssessment.evaluate(NetworkSnapshotParser.parse(evidence))
+
+        #expect(assessment.title == "全量 TUN 证据待补")
+        #expect(assessment.statusRows.contains { $0.id == "capture-scope" } == false)
+        #expect(assessment.detail == "Primary VPN · utun7")
+    }
+
     @Test("DNS interface mismatch is reported independently")
     func dnsMismatch() {
         let folder = "dns-interface-mismatch"

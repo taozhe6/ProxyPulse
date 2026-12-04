@@ -1,4 +1,5 @@
 import Cocoa
+import QuartzCore
 import SwiftUI
 
 // MARK: - View state
@@ -54,7 +55,6 @@ private final class VM: ObservableObject {
     @Published var lookupRunning = false
     @Published var lookupFailed = false
 
-    private static let expectedEgressIPKey = "proxyPulse.expectedEgressIP"
     private let detector = NetworkDetector()
     private var localTask: Task<Void, Never>?
     private var egressTask: Task<Void, Never>?
@@ -77,8 +77,7 @@ private final class VM: ObservableObject {
         self.remoteDiagnosticsEnabled = remoteDiagnosticsEnabled
         self.egressIdentityEnabled = egressIdentityEnabled
         self.preferences = preferences
-        let saved = preferences.string(forKey: Self.expectedEgressIPKey) ?? ""
-        expectedEgressIPs = Self.parseExpectedIPs(saved)
+        expectedEgressIPs = ExpectedEgressPreference.load(from: preferences)
         lookupInput = expectedEgressIPs.first ?? ""
         diagnosticsExplanationHidden = DiagnosticsExplanationPreference.isHidden(
             in: preferences
@@ -431,16 +430,11 @@ private final class VM: ObservableObject {
         }
     }
 
-    func setExpectedEgressIPs(_ raw: String) {
-        expectedEgressIPs = Self.parseExpectedIPs(raw)
-        if expectedEgressIPs.isEmpty {
-            preferences.removeObject(forKey: Self.expectedEgressIPKey)
-        } else {
-            preferences.set(
-                expectedEgressIPs.joined(separator: ","),
-                forKey: Self.expectedEgressIPKey
-            )
-        }
+    @discardableResult
+    func setExpectedEgressIPs(_ raw: String) -> [String] {
+        let persisted = ExpectedEgressPreference.save(raw, to: preferences)
+        expectedEgressIPs = persisted
+        return persisted
     }
 
     func setDiagnosticsExplanationHidden(_ hidden: Bool) {
@@ -537,31 +531,29 @@ private final class VM: ObservableObject {
         }
     }
 
-    private static func parseExpectedIPs(_ raw: String) -> [String] {
-        let separators = CharacterSet(charactersIn: ",;\n\t ")
-        var seen = Set<String>()
-        return raw.components(separatedBy: separators)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
-    }
 }
 
 // MARK: - Content view
 
 private extension Notification.Name {
-    static let proxyPulsePopoverDidShow = Notification.Name(
-        "com.user.proxy-pulse.popover-did-show"
+    static let proxyPulsePanelDidShow = Notification.Name(
+        "com.user.proxy-pulse.panel-did-show"
     )
 }
 
+private enum PanelMetrics {
+    static let size = NSSize(width: 304, height: 580)
+    static let cornerRadius: CGFloat = 16
+}
+
 private struct ContentView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var vm: VM
     @State private var advancedExpanded = false
     @State private var auxiliaryExpanded = false
     @State private var evidenceExpanded = false
     @State private var egressDetailsExpanded = false
     @State private var expectedEgressDraft = ""
+    @State private var expectedEgressSaveMessage: String?
 
     init(
         remoteDiagnosticsEnabled: Bool = true,
@@ -585,7 +577,7 @@ private struct ContentView: View {
             Divider()
                 .opacity(0.55)
             ScrollView(.vertical) {
-                LazyVStack(spacing: 12) {
+                VStack(spacing: 12) {
                     overview
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -601,8 +593,8 @@ private struct ContentView: View {
             }
             .scrollIndicators(.automatic)
         }
-        .frame(width: 384, height: 580)
-        .background(readabilityWash)
+        .frame(width: PanelMetrics.size.width, height: PanelMetrics.size.height)
+        .background(Color.clear)
         .foregroundStyle(.primary)
         .sheet(isPresented: $vm.showsDiagnosticsConsent) {
             DiagnosticsConsentView(
@@ -615,9 +607,10 @@ private struct ContentView: View {
             )
         }
         .onReceive(
-            NotificationCenter.default.publisher(for: .proxyPulsePopoverDidShow)
+            NotificationCenter.default.publisher(for: .proxyPulsePanelDidShow)
         ) { _ in
             expectedEgressDraft = vm.expectedEgressIPs.joined(separator: ", ")
+            expectedEgressSaveMessage = nil
             vm.refreshRoutineStatus()
         }
         .task {
@@ -631,11 +624,6 @@ private struct ContentView: View {
             }
 #endif
         }
-    }
-
-    private var readabilityWash: Color {
-        Color(nsColor: .windowBackgroundColor)
-            .opacity(colorScheme == .dark ? 0.18 : 0.30)
     }
 
     private var header: some View {
@@ -712,26 +700,30 @@ private struct ContentView: View {
     }
 
     private func statusRow(_ row: NetworkStatusRow) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(row.label)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 10)
-                Text(row.value)
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Image(systemName: rowSymbol(row.severity))
-                    .foregroundStyle(rowColor(row.severity))
-                    .accessibilityHidden(true)
-            }
-            if let detail = pathSummaryDetail(row) {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: rowSymbol(row.severity))
+                .foregroundStyle(rowColor(row.severity))
+                .font(.callout)
+                .frame(width: 16, height: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(row.label)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text(row.value)
+                        .font(.callout.weight(.medium))
+                        .monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                }
+                if let detail = pathSummaryDetail(row) {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -741,9 +733,8 @@ private struct ContentView: View {
             detail: row.detail,
             severity: row.severity
         ))
-        .font(.callout)
-        .padding(.vertical, 7)
-        .frame(minHeight: 40)
+        .padding(.vertical, 8)
+        .frame(minHeight: 42)
     }
 
     private func pathSummaryDetail(_ row: NetworkStatusRow) -> String? {
@@ -757,26 +748,30 @@ private struct ContentView: View {
     }
 
     private func displayStatusRow(label: String, status: DisplayStatus) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(label)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 10)
-                Text(status.text)
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                Image(systemName: rowSymbol(status.severity))
-                    .foregroundStyle(rowColor(status.severity))
-                    .accessibilityHidden(true)
-            }
-            if let detail = status.detail {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: rowSymbol(status.severity))
+                .foregroundStyle(rowColor(status.severity))
+                .font(.callout)
+                .frame(width: 16, height: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(label)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text(status.text)
+                        .font(.callout.weight(.medium))
+                        .monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.74)
+                }
+                if let detail = status.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -786,9 +781,8 @@ private struct ContentView: View {
             detail: status.detail,
             severity: status.severity
         ))
-        .font(.callout)
-        .padding(.vertical, 7)
-        .frame(minHeight: 40)
+        .padding(.vertical, 8)
+        .frame(minHeight: 42)
     }
 
     private var egressIdentitySection: some View {
@@ -846,6 +840,7 @@ private struct ContentView: View {
                     egressDetailsExpanded.toggle()
                 }
             }
+            .accessibilityIdentifier("egress-details-disclosure")
             if egressDetailsExpanded {
                 VStack(alignment: .leading, spacing: 10) {
                     egressIdentityDetails
@@ -1018,18 +1013,42 @@ private struct ContentView: View {
             HStack(spacing: 6) {
                 TextField("多个 IP 可用逗号分隔", text: $expectedEgressDraft)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("expected-egress-field")
                     .onSubmit {
-                        vm.setExpectedEgressIPs(expectedEgressDraft)
+                        saveExpectedEgressDraft()
                     }
                 Button("保存") {
-                    vm.setExpectedEgressIPs(expectedEgressDraft)
+                    saveExpectedEgressDraft()
                 }
                 .buttonStyle(.glass)
                 .controlSize(.small)
+                .accessibilityIdentifier("expected-egress-save")
             }
             Text("留空时记录身份；填写后常规校验会核对出口策略。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let expectedEgressSaveMessage {
+                Label(expectedEgressSaveMessage, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                    .transition(.opacity)
+            }
+        }
+        .onChange(of: expectedEgressDraft) { _, newValue in
+            let persisted = vm.expectedEgressIPs.joined(separator: ", ")
+            if newValue != persisted {
+                expectedEgressSaveMessage = nil
+            }
+        }
+    }
+
+    private func saveExpectedEgressDraft() {
+        let persisted = vm.setExpectedEgressIPs(expectedEgressDraft)
+        expectedEgressDraft = persisted.joined(separator: ", ")
+        withAnimation(.easeOut(duration: 0.15)) {
+            expectedEgressSaveMessage = persisted.isEmpty
+                ? "允许出口已清除"
+                : "已保存 \(persisted.count) 个出口"
         }
     }
 
@@ -1250,7 +1269,6 @@ private struct ContentView: View {
         Text(title)
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
-            .textCase(.uppercase)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 5)
     }
@@ -1699,7 +1717,7 @@ private struct GlassPreviewBackdrop: View {
                         Text(band.1)
                             .font(.system(size: 21, weight: .bold, design: .rounded))
                         ForEach(0..<7, id: \.self) { index in
-                            RoundedRectangle(cornerRadius: 8)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(.white.opacity(index.isMultiple(of: 2) ? 0.72 : 0.32))
                                 .frame(height: 28)
                                 .padding(.horizontal, 12)
@@ -1769,7 +1787,7 @@ private extension EgressSnapshot {
 
 @MainActor
 private final class GlassPreviewBackdropWindow: NSWindow {
-    let popoverAnchor = NSButton(title: "原生菜单锚点", target: nil, action: nil)
+    let panelAnchor = NSButton(title: "原生面板锚点", target: nil, action: nil)
 
     init() {
         super.init(
@@ -1778,23 +1796,23 @@ private final class GlassPreviewBackdropWindow: NSWindow {
             backing: .buffered,
             defer: false
         )
-        title = "Proxy Pulse Native Popover QA"
+        title = "Proxy Pulse Native Panel QA"
         titlebarAppearsTransparent = true
         isReleasedWhenClosed = false
         let canvas = NSView()
         let backdrop = NSHostingView(rootView: GlassPreviewBackdrop())
         backdrop.translatesAutoresizingMaskIntoConstraints = false
-        popoverAnchor.translatesAutoresizingMaskIntoConstraints = false
-        popoverAnchor.bezelStyle = .glass
+        panelAnchor.translatesAutoresizingMaskIntoConstraints = false
+        panelAnchor.bezelStyle = .glass
         canvas.addSubview(backdrop)
-        canvas.addSubview(popoverAnchor)
+        canvas.addSubview(panelAnchor)
         NSLayoutConstraint.activate([
             backdrop.topAnchor.constraint(equalTo: canvas.topAnchor),
             backdrop.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
             backdrop.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
             backdrop.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
-            popoverAnchor.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
-            popoverAnchor.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 36),
+            panelAnchor.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
+            panelAnchor.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 36),
         ])
         contentView = canvas
         if let visibleFrame = NSScreen.main?.visibleFrame {
@@ -1807,12 +1825,19 @@ private final class GlassPreviewBackdropWindow: NSWindow {
 #endif
 
 @MainActor
-private final class AppDel: NSObject, NSApplicationDelegate {
-    private static let popoverSize = NSSize(width: 384, height: 580)
+private final class ProxyPulsePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
 
+@MainActor
+private final class AppDel: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private var popover: NSPopover!
+    private var panel: ProxyPulsePanel!
+    private var localEventMonitor: Any?
+    private var globalEventMonitor: Any?
 #if DEBUG
+    private var keepsVisualQAPanelOpen = false
     private var previewBackdropWindow: GlassPreviewBackdropWindow?
 #endif
 
@@ -1826,6 +1851,9 @@ private final class AppDel: NSObject, NSApplicationDelegate {
         let runsVisualQA = false
         let runsLiveEgressQA = false
 #endif
+#if DEBUG
+        keepsVisualQAPanelOpen = runsVisualQA
+#endif
         statusItem = NSStatusBar.system.statusItem(withLength: 22)
         if let button = statusItem.button {
             let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
@@ -1834,7 +1862,8 @@ private final class AppDel: NSObject, NSApplicationDelegate {
                 accessibilityDescription: "Proxy Pulse"
             )?.withSymbolConfiguration(configuration)
             button.image?.isTemplate = true
-            button.action = #selector(togglePopover)
+            button.target = self
+            button.action = #selector(togglePanel)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
@@ -1855,57 +1884,206 @@ private final class AppDel: NSObject, NSApplicationDelegate {
         let previewEgress: EgressSnapshot? = nil
         #endif
 
-        let popover = NSPopover()
-        popover.contentViewController = NSHostingController(
-            rootView: ContentView(
-                remoteDiagnosticsEnabled: !runsVisualQA,
-                egressIdentityEnabled: !runsVisualQA || runsLiveEgressQA,
-                preferences: previewPreferences,
-                previewEgress: previewEgress
-            )
+        let content = ContentView(
+            remoteDiagnosticsEnabled: !runsVisualQA,
+            egressIdentityEnabled: !runsVisualQA || runsLiveEgressQA,
+            preferences: previewPreferences,
+            previewEgress: previewEgress
         )
-        popover.contentSize = Self.popoverSize
-        popover.behavior = .transient
-        popover.animates = true
-        self.popover = popover
+        .overlay(
+            RoundedRectangle(cornerRadius: PanelMetrics.cornerRadius, style: .continuous)
+                .strokeBorder(
+                    Color(nsColor: NSColor(name: nil) { appearance in
+                        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                        return isDark
+                            ? NSColor(calibratedWhite: 1.0, alpha: 0.22)
+                            : NSColor(calibratedWhite: 0.0, alpha: 0.14)
+                    }),
+                    lineWidth: 0.8
+                )
+                .allowsHitTesting(false)
+        )
+        let hostingView = NSHostingView(rootView: content)
+        hostingView.frame = NSRect(origin: .zero, size: PanelMetrics.size)
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        hostingView.layer?.cornerRadius = PanelMetrics.cornerRadius
+        hostingView.layer?.cornerCurve = .continuous
+
+        let glassView = NSGlassEffectView(
+            frame: NSRect(origin: .zero, size: PanelMetrics.size)
+        )
+        glassView.autoresizingMask = [.width, .height]
+        glassView.style = .regular
+        glassView.cornerRadius = PanelMetrics.cornerRadius
+        glassView.tintColor = NSColor(name: nil) { appearance in
+            let match = appearance.bestMatch(from: [.aqua, .darkAqua])
+            if match == .darkAqua {
+                return NSColor(deviceWhite: 0.50, alpha: 0.06)
+            }
+            return NSColor(deviceWhite: 1.00, alpha: 0.14)
+        }
+        glassView.contentView = hostingView
+
+        let panel = ProxyPulsePanel(
+            contentRect: NSRect(origin: .zero, size: PanelMetrics.size),
+            styleMask: [.borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Proxy Pulse"
+        panel.setContentSize(PanelMetrics.size)
+        panel.contentView = glassView
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .utilityWindow
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .ignoresCycle,
+            .transient,
+        ]
+        self.panel = panel
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(displayContextDidChange),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(displayContextDidChange),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
 #if DEBUG
         if runsVisualQA {
-            popover.behavior = .applicationDefined
             showUIPreview()
         }
 #endif
     }
 
-    @objc private func togglePopover(_ sender: NSStatusBarButton) {
+    @objc private func togglePanel(_ sender: NSStatusBarButton) {
         if NSApp.currentEvent?.type == .rightMouseUp {
-            guard !popoverHasAttachedSheet else { return }
-            if popover.isShown {
-                popover.close()
-            }
+            guard !panelHasAttachedSheet else { return }
+            hidePanel()
             showMenu()
             return
         }
 
-        if popover.isShown {
-            guard !popoverHasAttachedSheet else { return }
-            popover.performClose(sender)
+        if panel.isVisible {
+            hidePanel()
         } else {
-            showPopover(relativeTo: sender)
+            showPanel(relativeTo: sender)
         }
     }
 
-    private func showPopover(relativeTo sender: NSView) {
-        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+    private func showPanel(relativeTo sender: NSView) {
+        positionPanel(relativeTo: sender)
+        NSApp.activate()
+        panel.makeKeyAndOrderFront(nil)
+        statusItem.button?.highlight(true)
+#if DEBUG
+        if !keepsVisualQAPanelOpen {
+            startDismissMonitors()
+        }
+#else
+        startDismissMonitors()
+#endif
         DispatchQueue.main.async {
             NotificationCenter.default.post(
-                name: .proxyPulsePopoverDidShow,
+                name: .proxyPulsePanelDidShow,
                 object: nil
             )
         }
     }
 
-    private var popoverHasAttachedSheet: Bool {
-        popover.contentViewController?.view.window?.attachedSheet != nil
+    private func hidePanel() {
+        guard panel.isVisible, !panelHasAttachedSheet else { return }
+        panel.orderOut(nil)
+        statusItem.button?.highlight(false)
+        stopDismissMonitors()
+    }
+
+    private func positionPanel(relativeTo sender: NSView) {
+        guard let anchorWindow = sender.window else { return }
+        let anchorInWindow = sender.convert(sender.bounds, to: nil)
+        let anchorFrame = anchorWindow.convertToScreen(anchorInWindow)
+        guard let screen = anchorWindow.screen ?? NSScreen.screens.first(where: {
+            $0.frame.intersects(anchorFrame)
+        }) else { return }
+
+        let visibleFrame = screen.visibleFrame
+        let horizontalInset: CGFloat = 8
+        let bottomInset: CGFloat = 8
+        let gap: CGFloat = 0
+        let proposedX = anchorFrame.midX - PanelMetrics.size.width / 2
+        let x = min(
+            max(proposedX, visibleFrame.minX + horizontalInset),
+            visibleFrame.maxX - PanelMetrics.size.width - horizontalInset
+        )
+        let proposedY = anchorFrame.minY - PanelMetrics.size.height - gap
+        let y = min(
+            max(proposedY, visibleFrame.minY + bottomInset),
+            visibleFrame.maxY - PanelMetrics.size.height
+        )
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+    }
+
+    private var panelHasAttachedSheet: Bool {
+        panel.attachedSheet != nil
+    }
+
+    private func startDismissMonitors() {
+        stopDismissMonitors()
+
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+        ) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown, event.keyCode == 53, !panelHasAttachedSheet {
+                hidePanel()
+                return nil
+            }
+            guard event.type != .keyDown, !panelHasAttachedSheet else { return event }
+            let window = event.window
+            if window === panel || window === statusItem.button?.window {
+                return event
+            }
+            hidePanel()
+            return event
+        }
+
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.hidePanel()
+            }
+        }
+    }
+
+    private func stopDismissMonitors() {
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+        if let globalEventMonitor {
+            NSEvent.removeMonitor(globalEventMonitor)
+            self.globalEventMonitor = nil
+        }
+    }
+
+    @objc private func displayContextDidChange() {
+        hidePanel()
     }
 
     private func showMenu() {
@@ -1930,25 +2108,31 @@ private final class AppDel: NSObject, NSApplicationDelegate {
         )
         let backdrop = GlassPreviewBackdropWindow()
         previewBackdropWindow = backdrop
-        backdrop.popoverAnchor.target = self
-        backdrop.popoverAnchor.action = #selector(showPreviewPopover(_:))
+        backdrop.panelAnchor.target = self
+        backdrop.panelAnchor.action = #selector(showPreviewPanel(_:))
         backdrop.makeKeyAndOrderFront(nil)
         NSApp.activate()
         guard ProcessInfo.processInfo.environment["PROXYPULSE_UI_BACKDROP_ONLY"] != "1" else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak backdrop] in
             guard let self, let backdrop else { return }
-            self.showPreviewPopover(backdrop.popoverAnchor)
+            self.showPreviewPanel(backdrop.panelAnchor)
         }
     }
 
-    @objc private func showPreviewPopover(_ sender: NSButton) {
-        if popover.isShown {
-            popover.performClose(sender)
+    @objc private func showPreviewPanel(_ sender: NSButton) {
+        if panel.isVisible {
+            hidePanel()
         } else {
-            showPopover(relativeTo: sender)
+            showPanel(relativeTo: sender)
         }
     }
 #endif
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopDismissMonitors()
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false

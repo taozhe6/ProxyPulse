@@ -647,7 +647,8 @@ public enum NetworkSnapshotParser {
         }
         let ipv6AuxiliarySource = ipv6Auxiliary.isEmpty ? nil : "scutil --nwi"
         let ipv6UsesRoute = route6.contains { $0.interfaceName != nil }
-        let ipv6Path = assessPath(
+        let ipv6HasConfirmedNoRoute = hasConfirmedNoRoute(route6)
+        let ipv6Path = assessIPv6Path(
             routes: route6,
             auxiliaryInterfaces: ipv6Auxiliary,
             primaryInterface: primary?.interfaceName,
@@ -662,8 +663,7 @@ public enum NetworkSnapshotParser {
                 ? ["有效路由"]
                 : ipv6EvidenceSources(
                     source: ipv6AuxiliarySource,
-                    auxiliaryInterfaces: ipv6Auxiliary,
-                    primaryInterface: primary?.interfaceName
+                    hasConfirmedNoRoute: ipv6HasConfirmedNoRoute
                 )
         )
         let resolvers = parseDNSResolvers(evidence.dns.standardOutput)
@@ -1204,16 +1204,57 @@ public enum NetworkSnapshotParser {
         return .physical(interface: interface)
     }
 
+    private static func assessIPv6Path(
+        routes: [RouteObservation],
+        auxiliaryInterfaces: [String],
+        primaryInterface: String?,
+        familyAvailable: Bool,
+        familyAvailabilityKnown: Bool
+    ) -> NetworkPath {
+        if routes.contains(where: { $0.interfaceName != nil }) {
+            return assessPath(
+                routes: routes,
+                primaryInterface: primaryInterface,
+                familyAvailable: familyAvailable,
+                familyAvailabilityKnown: familyAvailabilityKnown
+            )
+        }
+        if hasConfirmedNoRoute(routes) {
+            return .unavailable
+        }
+
+        let auxiliary = Array(Set(auxiliaryInterfaces)).sorted()
+        if !auxiliary.isEmpty {
+            return .ambiguous(interfaces: auxiliary)
+        }
+        guard familyAvailabilityKnown else { return .ambiguous(interfaces: []) }
+        return familyAvailable ? .ambiguous(interfaces: []) : .unavailable
+    }
+
+    private static func hasConfirmedNoRoute(_ routes: [RouteObservation]) -> Bool {
+        let definitiveFailures = Set([
+            "not in table",
+            "no route to host",
+            "network is unreachable",
+        ])
+        return !routes.isEmpty && routes.allSatisfy { route in
+            route.interfaceName == nil
+                && route.failure.map(definitiveFailures.contains) == true
+        }
+    }
+
     private static func ipv6EvidenceSources(
         source: String?,
-        auxiliaryInterfaces: [String],
-        primaryInterface: String?
+        hasConfirmedNoRoute: Bool
     ) -> [String] {
-        guard let source else { return [] }
-        guard let primaryInterface, auxiliaryInterfaces.contains(primaryInterface) else {
-            return source == "scutil --nwi" ? ["scutil --nwi（辅助）"] : [source]
+        var sources: [String] = []
+        if hasConfirmedNoRoute {
+            sources.append("公网路由查询均无可用路由")
         }
-        return [source, "scutil --nc status"]
+        if let source {
+            sources.append(source == "scutil --nwi" ? "scutil --nwi（接口辅助）" : source)
+        }
+        return sources
     }
 
     private static func assessDNSPath(_ resolvers: [DNSResolver], primaryInterface: String?) -> NetworkPath {
@@ -1551,6 +1592,19 @@ public struct NetworkAssessment: Equatable, Sendable {
         case .unavailable:
             return NetworkStatusRow(id: id, label: label, value: "不可用\(suffix)", detail: evidence, severity: .unavailable)
         case .ambiguous(let interfaces):
+            if id == "ipv6" {
+                let interfaceEvidence = interfaces.isEmpty
+                    ? nil
+                    : "NWI 接口：\(interfaces.joined(separator: " / "))"
+                let detail = [interfaceEvidence, evidence].compactMap { $0 }.joined(separator: " · ")
+                return NetworkStatusRow(
+                    id: id,
+                    label: label,
+                    value: "证据不足\(suffix)",
+                    detail: detail.isEmpty ? nil : detail,
+                    severity: .attention
+                )
+            }
             let value = interfaces.isEmpty ? "证据不足" : interfaces.joined(separator: " / ")
             return NetworkStatusRow(id: id, label: label, value: "\(value)\(suffix)", detail: evidence, severity: .attention)
         }

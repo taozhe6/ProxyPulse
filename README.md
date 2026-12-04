@@ -6,7 +6,7 @@ macOS 菜单栏全量 TUN 只读诊断工具。它通过系统网络证据识别
 
 - **主 TUN 识别**：综合 Network Service、`IsPrimaryInterface`、默认路由、目标有效路由与系统网络状态，动态识别 Shadowrocket 等主 TUN。
 - **辅助 TUN 识别**：将 Tailscale 等并行 Network Extension 单列展示；接口或 Tailnet 地址形成数据通道证据，只有系统 `Connected` 的空会话进入“待确认”。
-- **IPv4 / IPv6 / DNS 分层**：IPv6 采用有效路由、`scutil --nwi`、IPv6 路由表和接口地址组成辅助证据链；Fake-IP 解析结果作为 DNS 信息呈现。
+- **IPv4 / IPv6 / DNS 分层**：公共 IPv6 只采用有效目标路由形成路径结论；`scutil --nwi`、IPv6 路由表和接口地址保留为接口辅助证据。全部公共目标查询均无路由时，界面明确显示“无可用公网路由”。Fake-IP 解析结果作为 DNS 信息呈现。
 - **捕获与出口分离**：TUN 捕获状态描述流量入口，出口身份描述公网结果，可识别 TUN 内 `DIRECT` 与 `PROXY` 策略产生的不同出口。
 - **出口策略校验**：沿用 GitHub 旧版的 `ipapi.co/json/` 与 `api.ipify.org?format=json`；打开面板或点击刷新时分别强制 IPv4 与 IPv6，两个地址族独立呈现 verified、partial、inconsistent 与 unavailable，并支持多个允许 IP。
 - **核心服务诊断**：验证 Google、GitHub、Claude、Anthropic API 与 Claude Platform，按 DNS、连接、TLS、HTTP、区域限制和上游错误分类，显示 DNS、连接、TLS、TTFB 与总耗时。
@@ -26,7 +26,7 @@ macOS 菜单栏全量 TUN 只读诊断工具。它通过系统网络证据识别
 
 ## 原生界面
 
-界面采用 384×580pt 的原生 `NSPopover`。macOS 26 直接提供 Liquid Glass、箭头、圆角、阴影、动态外观与辅助功能透明度适配，下层应用内容继续透过系统材质可见，原前台应用保持前台。主结论、副证据与操作分别使用系统 headline、secondary 与普通菜单动作层级；刷新使用原生 glass 样式，首屏“网络诊断…”使用中性操作行。
+界面采用 304×580pt 的无箭头原生 `NSPanel`，宽度不超过系统 Wi‑Fi 浮层。面板内容由 macOS 26 `NSGlassEffectView` 的 Regular Liquid Glass 承载，并按明暗外观施加轻量灰阶校正，降低下层内容造成的暖色色偏；系统材质继续负责背景折射、圆角、阴影、动态外观与文字可读性，下层应用仍可透过材质辨认。面板以菜单栏图标中心为锚点并在屏幕边界内调整，点击面板外或按 Esc 自动收起；诊断说明以原生 Sheet 附着并保持交互。主结论、副证据与操作分别使用系统 headline、secondary 与普通菜单动作层级，路径状态采用左侧符号与左对齐信息层级。
 
 ## 远程端点契约
 
@@ -39,7 +39,7 @@ macOS 菜单栏全量 TUN 只读诊断工具。它通过系统网络证据识别
 
 GitHub 旧版使用 ipapi 作为主请求、ipify 作为失败回退，并由系统自动选择地址族。当前版本保留两条精确 URL，将请求策略升级为“两来源 × IPv4/IPv6”，共 4 次常规出口请求。旧版把 8 个根 URL 平铺为服务探针，其中包含 `code.claude.com`；当前固定清单由 5 个核心服务可达性断言与 2 个遥测拒绝断言组成，Claude Code 无独立策略断言。来源 URL 保持固定，curl 的连接地址由 DNS/CDN 与 Fake-IP 映射动态分配；`198.18.0.0/15` 与 `::ffff:198.18.x` 会标为 Fake-IP，公网出口结论只采用服务响应体中的全局地址。
 
-IPv6 本地路径与公网身份分别判定：NWI、有效路由、Network Service 和接口地址确认本地 TUN 捕获；强制 IPv6 请求的响应体确认公网 IPv6。请求经 IPv4-mapped Fake-IP 到达服务、响应体仍返回 IPv4 时，主界面显示“路径已捕获，公网身份未形成”，来源说明保留实际连接地址作为辅助证据。
+IPv6 本地路径与公网身份分别判定：有效目标路由确认本地公共 IPv6 路径；NWI、Network Service、IPv6 路由表和接口地址只描述接口状态。强制 IPv6 请求的响应体确认公网 IPv6 身份。请求经 IPv4-mapped Fake-IP 到达服务、响应体仍返回 IPv4 时，公网 IPv6 身份保持未形成，来源说明保留实际连接地址作为辅助证据。
 
 ## 隐私与权限边界
 

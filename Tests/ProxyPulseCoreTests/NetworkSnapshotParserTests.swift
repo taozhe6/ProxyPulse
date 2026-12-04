@@ -37,8 +37,11 @@ struct NetworkSnapshotParserTests {
         #expect(snapshot.secondaryTunnels.isEmpty)
         #expect(snapshot.unverifiedTunnels.map(\.name) == ["Tailscale"])
         #expect(snapshot.ipv4.path == .tunneled(interface: "utun7"))
-        #expect(snapshot.ipv6.path == .tunneled(interface: "utun7"))
-        #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi", "scutil --nc status"])
+        #expect(snapshot.ipv6.path == .unavailable)
+        #expect(snapshot.ipv6.evidenceSources == [
+            "公网路由查询均无可用路由",
+            "scutil --nwi（接口辅助）",
+        ])
         #expect(snapshot.dns.path == .tunneled(interface: "utun7"))
         #expect(snapshot.dns.usesFakeIPRange)
         #expect(snapshot.dns.globalResolvers.count == 1)
@@ -48,6 +51,9 @@ struct NetworkSnapshotParserTests {
         let assessment = NetworkAssessment.evaluate(snapshot)
         #expect(assessment.captureMode == .fullTunnel)
         #expect(assessment.overview == .healthy)
+        #expect(assessment.title == "全量 TUN 正常")
+        #expect(assessment.statusRows.contains { $0.id == "capture-scope" } == false)
+        #expect(assessment.statusRows.first { $0.id == "ipv6" }?.value == "不可用")
     }
 
     @Test("a Tailscale address verifies the auxiliary data plane")
@@ -359,7 +365,7 @@ struct NetworkSnapshotParserTests {
         #expect(snapshot.ipv6.evidenceSources == ["有效路由"])
     }
 
-    @Test("reachable NWI interface matching Network Service status is preferred")
+    @Test("reachable NWI interfaces remain auxiliary without an effective route")
     func nwiCrossChecksTunnelStatusInterface() {
         let evidence = NetworkRawEvidence(
             networkServices: CommandResult(standardOutput: """
@@ -388,8 +394,8 @@ struct NetworkSnapshotParserTests {
         let snapshot = NetworkSnapshotParser.parse(evidence)
 
         #expect(snapshot.primaryTunnel?.interfaceName == "utun7")
-        #expect(snapshot.ipv6.path == .tunneled(interface: "utun7"))
-        #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi", "scutil --nc status"])
+        #expect(snapshot.ipv6.path == .ambiguous(interfaces: ["en0", "utun7"]))
+        #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi（接口辅助）"])
     }
 
     @Test("NWI-only IPv6 evidence remains auxiliary and attention")
@@ -412,7 +418,7 @@ struct NetworkSnapshotParserTests {
         let row = NetworkAssessment.evaluate(snapshot).statusRows.first { $0.id == "ipv6" }
 
         #expect(snapshot.ipv6.path == .ambiguous(interfaces: ["utun7"]))
-        #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi（辅助）"])
+        #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi（接口辅助）"])
         #expect(row?.severity == .attention)
     }
 
@@ -473,8 +479,8 @@ struct NetworkSnapshotParserTests {
         #expect(snapshot.ipv6.evidenceSources == ["有效路由"])
     }
 
-    @Test("failed IPv6 collection remains unknown")
-    func failedIPv6Collection() {
+    @Test("a confirmed IPv6 no-route result remains unavailable when auxiliary collection fails")
+    func confirmedIPv6NoRouteWithFailedAuxiliaryCollection() {
         let folder = "shadowrocket-primary-tailscale-secondary"
         let missingIPv6 = CommandResult(
             standardError: "route: writing to routing socket: not in table\n",
@@ -495,7 +501,8 @@ struct NetworkSnapshotParserTests {
         )
 
         let snapshot = NetworkSnapshotParser.parse(evidence)
-        #expect(snapshot.ipv6.path == .ambiguous(interfaces: []))
-        #expect(NetworkAssessment.evaluate(snapshot).overview == .insufficientEvidence)
+        #expect(snapshot.ipv6.path == .unavailable)
+        #expect(snapshot.ipv6.evidenceSources == ["公网路由查询均无可用路由"])
+        #expect(NetworkAssessment.evaluate(snapshot).overview == .healthy)
     }
 }

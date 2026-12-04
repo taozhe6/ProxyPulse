@@ -112,8 +112,11 @@ struct NetworkDetectorTests {
         #expect(snapshot.secondaryTunnels.isEmpty)
         #expect(snapshot.unverifiedTunnels.map(\.name) == ["Tailscale"])
         #expect(snapshot.ipv4.path == .tunneled(interface: "utun7"))
-        #expect(snapshot.ipv6.path == .tunneled(interface: "utun7"))
-        #expect(snapshot.ipv6.evidenceSources == ["scutil --nwi", "scutil --nc status"])
+        #expect(snapshot.ipv6.path == .unavailable)
+        #expect(snapshot.ipv6.evidenceSources == [
+            "公网路由查询均无可用路由",
+            "scutil --nwi（接口辅助）",
+        ])
         #expect(snapshot.envResidue.state == .clean)
     }
 }

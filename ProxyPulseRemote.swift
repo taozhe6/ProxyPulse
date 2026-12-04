@@ -18,6 +18,43 @@ public enum DiagnosticsExplanationPreference {
     }
 }
 
+public enum ExpectedEgressPreference {
+    public static let key = "proxyPulse.expectedEgressIP"
+
+    public static func parse(_ raw: String) -> [String] {
+        let separators = CharacterSet(charactersIn: ",;，；\n\t ")
+        var seen = Set<String>()
+        return raw.components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    public static func load(
+        from defaults: UserDefaults = .standard
+    ) -> [String] {
+        if let addresses = defaults.stringArray(forKey: key) {
+            return parse(addresses.joined(separator: ","))
+        }
+        guard let legacyValue = defaults.string(forKey: key) else { return [] }
+        return parse(legacyValue)
+    }
+
+    @discardableResult
+    public static func save(
+        _ raw: String,
+        to defaults: UserDefaults = .standard
+    ) -> [String] {
+        let addresses = parse(raw)
+        if addresses.isEmpty {
+            defaults.removeObject(forKey: key)
+        } else {
+            defaults.set(addresses, forKey: key)
+        }
+        defaults.synchronize()
+        return load(from: defaults)
+    }
+}
+
 public struct IPGeo: Codable, Equatable, Sendable {
     public let ip: String?
     public let city: String?
