@@ -1,0 +1,62 @@
+name: Issue Form Polish
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  polish-form-issue:
+    if: ${{ !startsWith(github.event.issue.title, '[Push Review') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync 4D form dropdown labels and strip empty _No response_ blocks
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const body = issue.body || '';
+            if (!body.includes('### ')) return;
+
+            const prios = new Set(['P0', 'P1', 'P2', 'P3']);
+            const cur = (issue.labels || []).map(l => typeof l === 'string' ? l : l.name);
+            const next = new Set(cur);
+
+            const pm = body.match(/###\s*初始优先级\s+([\s\S]*?)(?=\n###\s|$)/);
+            if (pm) {
+              const pHit = pm[1].match(/\b(P[0-3])\b/);
+              if (pHit) {
+                for (const p of prios) next.delete(p);
+                next.add(pHit[1]);
+              }
+            }
+
+            const am = body.match(/###\s*所属模块域\s+([\s\S]*?)(?=\n###\s|$)/);
+            if (am) {
+              const aHits = am[1].match(/\barea:[a-z0-9_-]+\b/g) || [];
+              for (const a of aHits) next.add(a);
+            }
+
+            const cleaned = body
+              .replace(/\n*#{2,3}\s+[^\n]+\n+\s*(?:_No response_|\*No response\*)\s*(?=\n+#{2,3}\s|$)/gi, '')
+              .trim();
+
+            const labelsChanged = next.size !== cur.length || [...next].some(x => !cur.includes(x));
+            if (labelsChanged) {
+              await github.rest.issues.setLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                labels: [...next],
+              });
+            }
+            if (cleaned && cleaned !== body.trim()) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                body: cleaned,
+              });
+            }

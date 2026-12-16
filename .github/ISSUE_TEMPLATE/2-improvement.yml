@@ -1,0 +1,52 @@
+name: "体验与架构调优 (Improvement)"
+description: "ProxyPulse 既有功能提速、交互降噪、可维护性收敛或边界加固"
+title: "improve(proxypulse): "
+labels: ["type:improvement", "status:triage"]
+body:
+  - type: dropdown
+    id: priority
+    attributes:
+      label: "初始优先级"
+      options:
+        - "P0 - 紧急阻断（主力链路失联、数据安全风险或阻断性前置项）"
+        - "P1 - 高优排期（近期高频刚需或核心工作流提效）"
+        - "P2 - 常规迭代（标准功能演进、结构打磨与常规维护）"
+        - "P3 - 远期储备（低频长尾构想或实验性探索）"
+      default: 2
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "所属模块域"
+      multiple: true
+      options:
+        - "area:probe（异步探测代次校验、IPv4/IPv6 双源出口与断连基线）"
+        - "area:network（主代理 TUN 与辅助虚拟网卡只读识别分离）"
+        - "area:remote（远端节点与跨机状态联动探测）"
+        - "area:uiux（NSPanel 菜单栏界面、Sheet 交互与零抢焦刷新）"
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: "当前摩擦点与期望体验"
+      placeholder: "描述当前使用或维护中的卡点，以及优化后的理想效果"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence_dir
+    attributes:
+      label: "纯数字证据目录（issues/<单号>/）与关联会话锚点"
+      description: "选填：留空提交后将自动隐藏空白段；Agent 排障或有外部附件时按实填写"
+      placeholder: "远端 issue-evidence 分支 issues/<单号>/、本机 _archive/issue-evidence/ProxyPulse/<单号>/ 及关联对话标题"
+    validations:
+      required: false
+  - type: textarea
+    id: plan
+    attributes:
+      label: "落点与待拍板项"
+      description: "选填：留空提交后将自动隐藏空白段；Agent 排障或有外部附件时按实填写"
+      placeholder: "拟改动的脚本或模块与验收指标；存在取舍时按 D1 列出 A（推荐）/ B"
+    validations:
+      required: false
