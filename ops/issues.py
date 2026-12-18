@@ -8,12 +8,9 @@ try:
     import fcntl, pwd
 except ModuleNotFoundError:
     fcntl = pwd = None  # type: ignore[assignment]
-OPS_DIR = Path(__file__).resolve().parent
-REPO_ROOT, CFG = OPS_DIR.parent, json.loads((OPS_DIR / "issues.json").read_text(encoding="utf-8"))
-REPO, AREAS, IDEA_CFG = str(CFG["repo"]), tuple(CFG["areas"]), dict(CFG.get("idea") or {})
-LABEL_SPECS = tuple(tuple(x) for x in CFG.get("label_specs", ()))
-PRIORITIES, TYPES = ("P0", "P1", "P2", "P3"), ("type:bug", "type:feature", "type:improvement", "type:task")
-STATUSES = ("status:ready", "status:in-progress", "status:triage", "status:needs-decision", "status:blocked")
+OPS_DIR = Path(__file__).resolve().parent; REPO_ROOT, CFG = OPS_DIR.parent, json.loads((OPS_DIR / "issues.json").read_text(encoding="utf-8"))
+REPO, AREAS, IDEA_CFG, LABEL_SPECS = str(CFG["repo"]), tuple(CFG["areas"]), dict(CFG.get("idea") or {}), tuple(tuple(x) for x in CFG.get("label_specs", ()))
+PRIORITIES, TYPES, STATUSES = ("P0", "P1", "P2", "P3"), ("type:bug", "type:feature", "type:improvement", "type:task"), ("status:ready", "status:in-progress", "status:triage", "status:needs-decision", "status:blocked")
 PRIORITY_RANK, STALE_LOCK_HOURS = {name: idx for idx, name in enumerate(PRIORITIES)}, 24.0
 SECTIONS = (("status:ready", "READY 可即刻领单 (schedule 绿灯)"), ("status:in-progress", "IN-PROGRESS 开发中互斥锁"), ("status:triage", "TRIAGE 待分诊取证"), ("status:needs-decision", "DECISION 待拍板分岔"), ("status:blocked", "BLOCKED 外部挂起与实机留证"))
 DECISION_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(\*\*D\d+\b[^*\n]*\*\*|D\d+\b[^:：\n]*)(.*)$")
@@ -22,8 +19,7 @@ UPSTREAM_SECTION_RE = re.compile(r"(?ms)^#{2,3}\s*(?:上游依赖|阻塞依赖|�
 UPSTREAM_LINE_RE = re.compile(r"^\s*(?:[-*]\s*(?:\[\s*\]\s*)?)?(?:depends\s+on|blocked\s+by|上游阻塞|上游依赖|依赖工单)\s*[:：]?", re.I)
 UNCHECKED_BOX_RE, FORM_PRIO_RE, FORM_AREA_SEC_RE = re.compile(r"^\s*[-*]\s*\[\s\]\s+(.+)$"), re.compile(r"###\s*初始优先级\s+([\s\S]*?)(?=\n###\s|\Z)"), re.compile(r"###\s*所属模块域\s+([\s\S]*?)(?=\n###\s|\Z)")
 FORM_AREA_TOKEN_RE = re.compile(rf"\b(area:(?:{'|'.join(re.escape(a.removeprefix('area:')) for a in AREAS)}))\b")
-TPL_MAP = {"type:bug": "1-bug.yml", "type:improvement": "2-improvement.yml", "type:feature": "3-feature.yml", "type:task": "4-task.yml"}
-TPL_FIELD_RE = re.compile(r"-\s*type:\s*(?:textarea|input)\s*\n\s*id:\s*([A-Za-z0-9_-]+)\s*\n\s*attributes:\s*\n\s*label:\s*\"([^\"]+)\"")
+TPL_MAP, TPL_FIELD_RE = {"type:bug": "1-bug.yml", "type:improvement": "2-improvement.yml", "type:feature": "3-feature.yml", "type:task": "4-task.yml"}, re.compile(r"-\s*type:\s*(?:textarea|input)\s*\n\s*id:\s*([A-Za-z0-9_-]+)\s*\n\s*attributes:\s*\n\s*label:\s*\"([^\"]+)\"")
 BAD_EVIDENCE_RE = re.compile(r"issue-evidence/(?:(?:tree|blob)/issue-evidence/)?(?:archives\b|[A-Za-z0-9_.-]+/(?:archives\b|\d{6,}))")
 NO_RESPONSE_VALUES, EMPTY_SEC_RE = ("_no response_", "*no response*", "no response"), re.compile(r"\n*#{2,3}\s+[^\n]+\n+\s*(?:_No response_|\*No response\*)\s*(?=\n+#{2,3}\s|\Z)", re.I)
 def gh_env() -> dict[str, str]:
@@ -64,8 +60,7 @@ def validate_open_issue(issue: dict) -> list[str]:
     d = split_dimensions([lbl["name"] for lbl in issue["labels"]])
     return [f"{k}={d[k]}" for k in ("priority", "type", "status") if len(d[k]) != 1] + (["missing area:*"] if not d["area"] else []) + ([f"unknown={d['unknown']}"] if d["unknown"] else [])
 def extract_decisions(body: str) -> list[str]:
-    raw = [f"{m.group(1).strip('* ')}: {m.group(2).strip().lstrip('：:').strip()}".rstrip(": ") for ln in (body or "").splitlines() if (m := DECISION_RE.match(ln))]
-    return [s[:140] + ("..." if len(s) > 140 else "") for s in raw]
+    raw = [f"{m.group(1).strip('* ')}: {m.group(2).strip().lstrip('：:').strip()}".rstrip(": ") for ln in (body or "").splitlines() if (m := DECISION_RE.match(ln))]; return [s[:140] + ("..." if len(s) > 140 else "") for s in raw]
 def collect_line_upstreams(stripped: str, seen: list[tuple[str, int]]) -> None:
     for match in UPSTREAM_RE.finditer(stripped):
         pair = (match.group(1) or match.group(3), int(match.group(2) or match.group(4)))
@@ -119,8 +114,7 @@ def try_claim_ready_issue(num: int) -> bool:
         run_gh(["issue", "edit", str(num), "--repo", REPO, "--add-label", "status:in-progress", *[x for s in stale for x in ("--remove-label", s)]])
         return (live_issue_labels(num) & set(STATUSES)) == {"status:in-progress"}
 def parse_csv_set(raw: str, prefix: str = "", upper: bool = False) -> set[str]:
-    toks = [(t.strip().upper() if upper else t.strip().lower()) for t in raw.split(",") if t.strip()]
-    return {(t if not prefix or t.startswith(prefix) else f"{prefix}{t}") for t in toks}
+    toks = [(t.strip().upper() if upper else t.strip().lower()) for t in raw.split(",") if t.strip()]; return {(t if not prefix or t.startswith(prefix) else f"{prefix}{t}") for t in toks}
 def match_issue_filters(i: dict, prios: set[str], statuses: set[str], types: set[str], areas: set[str], origin: str, q_lc: str) -> bool:
     names, p_names, is_pr_rev = {l["name"].lower() for l in i["labels"]}, {l["name"].upper() for l in i["labels"]}, i["title"].lstrip().startswith("[Push Review")
     if (prios and not (p_names & prios)) or (statuses and not (names & statuses)) or (types and not (names & types)) or (areas and not (names & areas)):
@@ -157,8 +151,7 @@ def cmd_decisions(_args: argparse.Namespace) -> None:
         for dl in extract_decisions(i["body"]):
             print(f"  - {dl}")
 def cmd_decide(args: argparse.Namespace) -> None:
-    run_gh(["issue", "comment", str(args.number), "--repo", REPO, "--body", args.comment])
-    print(f"已更新 #{args.number} -> {apply_atomic_labels(args.number, status=args.status)}")
+    run_gh(["issue", "comment", str(args.number), "--repo", REPO, "--body", args.comment]); print(f"已更新 #{args.number} -> {apply_atomic_labels(args.number, status=args.status)}")
 def cmd_idea(args: argparse.Namespace) -> None:
     raw, scope = args.text.strip(), str(IDEA_CFG.get("scope") or REPO.split("/", 1)[-1])
     area_csv = ",".join(normalize_areas(args.area)) if args.area else str(IDEA_CFG.get("area") or AREAS[0])
@@ -234,8 +227,7 @@ def cmd_close(args: argparse.Namespace) -> None:
         run_gh(["issue", "edit", str(args.number), "--repo", REPO, *[x for s in stale for x in ("--remove-label", s)]])
     print(out)
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__)
-    sub = p.add_subparsers(dest="cmd", required=True)
+    p = argparse.ArgumentParser(description=__doc__); sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init-labels", help="初始化或同步本仓四维正交标签").set_defaults(func=cmd_init_labels)
     b = sub.add_parser("board", help="四维门禁总览、分类筛选与结构自检")
     for flg, dst in (("--status", "status"), ("--priority", "priority"), ("--type", "issue_type"), ("--area", "area"), ("--search", "search")):
