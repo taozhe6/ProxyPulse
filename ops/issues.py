@@ -10,8 +10,8 @@ except ModuleNotFoundError:
     fcntl = pwd = None  # type: ignore[assignment]
 OPS_DIR = Path(__file__).resolve().parent
 REPO_ROOT, CFG = OPS_DIR.parent, json.loads((OPS_DIR / "issues.json").read_text(encoding="utf-8"))
-REPO, AREAS = str(CFG["repo"]), tuple(CFG["areas"])
-IDEA_CFG, LABEL_SPECS = dict(CFG.get("idea") or {}), tuple(tuple(x) for x in CFG.get("label_specs", ()))
+REPO, AREAS, IDEA_CFG = str(CFG["repo"]), tuple(CFG["areas"]), dict(CFG.get("idea") or {})
+LABEL_SPECS = tuple(tuple(x) for x in CFG.get("label_specs", ()))
 PRIORITIES, TYPES = ("P0", "P1", "P2", "P3"), ("type:bug", "type:feature", "type:improvement", "type:task")
 STATUSES = ("status:ready", "status:in-progress", "status:triage", "status:needs-decision", "status:blocked")
 PRIORITY_RANK, STALE_LOCK_HOURS = {name: idx for idx, name in enumerate(PRIORITIES)}, 24.0
@@ -30,8 +30,8 @@ def gh_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
     env["GH_PROMPT_DISABLED"] = "1"
     if pwd is not None and hasattr(os, "getuid"):
-        real_home = pwd.getpwuid(os.getuid()).pw_dir
-        env.update({"HOME": real_home, "GH_CONFIG_DIR": os.environ.get("GH_CONFIG_DIR") or f"{real_home}/.config/gh", "PATH": f"/opt/homebrew/bin:/usr/local/bin:{env.get('PATH', '/usr/bin:/bin')}"})
+        rh = pwd.getpwuid(os.getuid()).pw_dir
+        env.update({"HOME": rh, "GH_CONFIG_DIR": os.environ.get("GH_CONFIG_DIR") or f"{rh}/.config/gh", "PATH": f"/opt/homebrew/bin:/usr/local/bin:{env.get('PATH', '/usr/bin:/bin')}"})
     return env
 def kill_proc_tree(proc: subprocess.Popen[str]) -> None:
     if os.name == "nt":
@@ -52,11 +52,7 @@ def run_gh(args: list[str], timeout: int = 30, input_text: str | None = None) ->
     return out.strip()
 def validate_ai_form_body(full_type: str, body: str) -> None:
     tpl_text = (REPO_ROOT / ".github/ISSUE_TEMPLATE" / TPL_MAP[full_type]).read_text(encoding="utf-8")
-    missing = []
-    for fid, lbl in TPL_FIELD_RE.findall(tpl_text):
-        hit = re.search(rf"(?ms)^#{{2,3}}\s*{re.escape(lbl)}\s*\n(.*?)(?=^#{{2,3}}\s|\Z)", body)
-        if fid != "evidence_dir" and not (hit and hit.group(1).strip().lower() not in ("", *NO_RESPONSE_VALUES)):
-            missing.append(f"### {lbl}")
+    missing = [f"### {lbl}" for fid, lbl in TPL_FIELD_RE.findall(tpl_text) if fid != "evidence_dir" and not ((h := re.search(rf"(?ms)^#{{2,3}}\s*{re.escape(lbl)}\s*\n(.*?)(?=^#{{2,3}}\s|\Z)", body)) and h.group(1).strip().lower() not in ("", *NO_RESPONSE_VALUES))]
     if missing:
         raise SystemExit(f"AI create 须填齐表单全部项目（证据文件夹按实际选填），缺失或为空: {', '.join(missing)}")
     if BAD_EVIDENCE_RE.search(body):
@@ -191,11 +187,10 @@ def sync_single_form_issue(i: dict, apply_changes: bool) -> None:
     ph = re.search(r"\b(P[0-3])\b", pm.group(1)) if pm else None
     prio, areas = (ph.group(1) if (ph and not d["priority"]) else ""), (tuple(dict.fromkeys(FORM_AREA_TOKEN_RE.findall(am.group(1)))) if (am and not d["area"]) else ())
     cleaned = EMPTY_SEC_RE.sub("", body).strip()
-    body_dirty = bool(cleaned and cleaned != body.strip())
-    if (prio or areas or body_dirty) and apply_changes:
+    if (prio or areas or (cleaned and cleaned != body.strip())) and apply_changes:
         if prio or areas:
             print(f"Form Sync #{i['number']} -> {apply_atomic_labels(i['number'], priority=prio, areas=areas)}")
-        if body_dirty:
+        if cleaned and cleaned != body.strip():
             write_cleaned_body(i["number"], cleaned)
 def check_stale_locks(issues: list[dict], apply_fix: bool) -> None:
     in_prog = [i for i in issues if has_label(i, "status:in-progress")]
@@ -203,11 +198,8 @@ def check_stale_locks(issues: list[dict], apply_fix: bool) -> None:
     for issue in in_prog:
         hrs = (datetime.now(timezone.utc) - datetime.fromisoformat(issue["updatedAt"].replace("Z", "+00:00"))).total_seconds() / 3600.0
         pat = re.compile(rf"(?:#|issue[-_/]?){issue['number']}\b", re.I)
-        if any(pat.search(f"{p['title']} {p['headRefName']} {p.get('body') or ''}") for p in prs) or hrs < STALE_LOCK_HOURS:
-            continue
-        if apply_fix:
-            apply_atomic_labels(issue["number"], status="status:ready")
-        print(f"Stale Lock #{issue['number']}: idle={hrs:.1f}h (released={apply_fix})")
+        if not (any(pat.search(f"{p['title']} {p['headRefName']} {p.get('body') or ''}") for p in prs) or hrs < STALE_LOCK_HOURS):
+            print(f"Stale Lock #{issue['number']}: idle={hrs:.1f}h -> {apply_atomic_labels(issue['number'], status='status:ready') if apply_fix else 'dry-run'}")
 def check_blocked_issue(issue: dict, apply_unlock: bool) -> None:
     refs, has_local_pending = extract_upstreams(issue["body"])
     if not refs:
