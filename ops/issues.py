@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Unified 4D GitHub Issue workflow, idea intake, web-form polish, and schedule gate CLI."""
 from __future__ import annotations
-import argparse, fcntl, json, os, pwd, re, signal, subprocess, sys, tempfile
+import argparse, json, os, re, signal, subprocess, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+try:
+    import fcntl, pwd
+except ModuleNotFoundError:
+    fcntl = pwd = None  # type: ignore[assignment]
 OPS_DIR = Path(__file__).resolve().parent
 REPO_ROOT, CFG = OPS_DIR.parent, json.loads((OPS_DIR / "issues.json").read_text(encoding="utf-8"))
 REPO, AREAS = str(CFG["repo"]), tuple(CFG["areas"])
@@ -23,17 +27,26 @@ TPL_FIELD_RE = re.compile(r"-\s*type:\s*(?:textarea|input)\s*\n\s*id:\s*([A-Za-z
 BAD_EVIDENCE_RE = re.compile(r"issue-evidence/(?:(?:tree|blob)/issue-evidence/)?(?:archives\b|[A-Za-z0-9_.-]+/(?:archives\b|\d{6,}))")
 NO_RESPONSE_VALUES, EMPTY_SEC_RE = ("_no response_", "*no response*", "no response"), re.compile(r"\n*#{2,3}\s+[^\n]+\n+\s*(?:_No response_|\*No response\*)\s*(?=\n+#{2,3}\s|\Z)", re.I)
 def gh_env() -> dict[str, str]:
-    real_home = pwd.getpwuid(os.getuid()).pw_dir
     env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
-    env.update({"HOME": real_home, "GH_CONFIG_DIR": os.environ.get("GH_CONFIG_DIR") or f"{real_home}/.config/gh", "GH_PROMPT_DISABLED": "1"})
-    env["PATH"] = f"/opt/homebrew/bin:/usr/local/bin:{env.get('PATH', '/usr/bin:/bin')}"
+    env["GH_PROMPT_DISABLED"] = "1"
+    if pwd is not None and hasattr(os, "getuid"):
+        real_home = pwd.getpwuid(os.getuid()).pw_dir
+        env.update({"HOME": real_home, "GH_CONFIG_DIR": os.environ.get("GH_CONFIG_DIR") or f"{real_home}/.config/gh", "PATH": f"/opt/homebrew/bin:/usr/local/bin:{env.get('PATH', '/usr/bin:/bin')}"})
     return env
+def kill_proc_tree(proc: subprocess.Popen[str]) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False); proc.kill()
+    else:
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
 def run_gh(args: list[str], timeout: int = 30, input_text: str | None = None) -> str:
-    proc = subprocess.Popen(["gh", *args], env=gh_env(), stdin=(subprocess.PIPE if input_text is not None else subprocess.DEVNULL), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    kw: dict = {"env": gh_env(), "stdin": (subprocess.PIPE if input_text is not None else subprocess.DEVNULL), "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True}
+    kw.update({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} if os.name == "nt" else {"start_new_session": True})
+    proc = subprocess.Popen(["gh", *args], **kw)
     try:
         out, _ = proc.communicate(input=input_text, timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL); proc.wait(); raise
+        kill_proc_tree(proc); raise
     if proc.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args)} failed ({proc.returncode}): {out.strip()}")
     return out.strip()
@@ -101,7 +114,8 @@ def apply_atomic_labels(num: int, priority: str = "", issue_type: str = "", stat
 def try_claim_ready_issue(num: int) -> bool:
     lock_path = Path(tempfile.gettempdir()) / f"ops-issues-{REPO.replace('/', '-')}.lock"
     with lock_path.open("a", encoding="utf-8") as lh:
-        fcntl.flock(lh, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(lh, fcntl.LOCK_EX)
         cur = live_issue_labels(num)
         if "status:ready" not in cur or "status:in-progress" in cur:
             return False
