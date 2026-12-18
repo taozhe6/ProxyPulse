@@ -13,7 +13,7 @@ STATUSES = ("status:ready", "status:in-progress", "status:triage", "status:needs
 PRIORITY_RANK = {name: idx for idx, name in enumerate(PRIORITIES)}
 SECTIONS = (("status:ready", "READY 可即刻领单"), ("status:in-progress", "IN-PROGRESS 开发中互斥锁"),
             ("status:triage", "TRIAGE 待分诊取证"), ("status:needs-decision", "DECISION 待拍板分岔"), ("status:blocked", "BLOCKED 外部挂起与实机留证"))
-DECISION_RE = re.compile(r"^\s*[-*\d.]+\s*(?:\*\*)?(D\d+[^*\n]*)(?:\*\*)?(.*)$")
+DECISION_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(\*\*D\d+\b[^*\n]*\*\*|D\d+\b[^:：\n]*)(.*)$")
 FORM_PRIO_RE = re.compile(r"###\s*初始优先级\s+([\s\S]*?)(?=\n###\s|\Z)")
 FORM_AREA_SEC_RE = re.compile(r"###\s*所属模块域\s+([\s\S]*?)(?=\n###\s|\Z)")
 FORM_AREA_TOKEN_RE = re.compile(r"\b(area:(?:probe|network|remote|uiux))\b")
@@ -77,7 +77,7 @@ def validate_open_issue(issue: dict) -> list[str]:
 
 
 def extract_decisions(body: str) -> list[str]:
-    raw = [f"{m.group(1).strip()}: {m.group(2).strip().lstrip('：:').strip()}".rstrip(": ") for ln in body.splitlines() if (m := DECISION_RE.match(ln))]
+    raw = [f"{m.group(1).strip('* ')}: {m.group(2).strip().lstrip('：:').strip()}".rstrip(": ") for ln in body.splitlines() if (m := DECISION_RE.match(ln))]
     return [s[:140] + ("..." if len(s) > 140 else "") for s in raw]
 
 
