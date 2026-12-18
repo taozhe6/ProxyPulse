@@ -4,10 +4,9 @@ from __future__ import annotations
 import argparse, json, os, re, signal, subprocess, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-try:
-    import fcntl, pwd
-except ModuleNotFoundError:
-    fcntl = pwd = None  # type: ignore[assignment]
+from typing import Any
+fcntl: Any = __import__("fcntl") if os.name != "nt" else None
+pwd: Any = __import__("pwd") if os.name != "nt" else None
 OPS_DIR = Path(__file__).resolve().parent; REPO_ROOT, CFG = OPS_DIR.parent, json.loads((OPS_DIR / "issues.json").read_text(encoding="utf-8"))
 REPO, AREAS, IDEA_CFG, LABEL_SPECS = str(CFG["repo"]), tuple(CFG["areas"]), dict(CFG.get("idea") or {}), tuple(tuple(x) for x in CFG.get("label_specs", ()))
 PRIORITIES, TYPES, STATUSES = ("P0", "P1", "P2", "P3"), ("type:bug", "type:feature", "type:improvement", "type:task"), ("status:ready", "status:in-progress", "status:triage", "status:needs-decision", "status:blocked")
