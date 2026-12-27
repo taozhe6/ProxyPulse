@@ -331,4 +331,126 @@ struct RemoteDiagnosticsTests {
         #expect(snapshot.ipv6.state == .partial)
         #expect(snapshot.ipv6.consensusIP == "2001:db8::8")
     }
+
+    @Test("telemetry rejection verdict requires a reachable core service network baseline")
+    func telemetryRejectionRequiresCoreServiceBaseline() {
+        for failureOutcome in [ProbeOutcome.dnsFailure, ProbeOutcome.timeout] {
+            let results = ProbeTarget.standard.map { target in
+                TargetProbeResult(
+                    target: target,
+                    outcome: failureOutcome,
+                    latencyMilliseconds: 120
+                )
+            }
+
+            let baseline = RemoteDiagnosticsService.hasServiceBaseline(results)
+            #expect(!baseline)
+
+            let summary = RemoteDiagnosticsService.evaluateDiagnosticsSummary(
+                results,
+                isRunning: false
+            )
+            #expect(summary.text == "核心 0/5，遥测 基线不足")
+            #expect(summary.detail == "核心服务尚未建立可用网络基线")
+            #expect(summary.severity == .attention)
+            #expect(!summary.text.contains("2/2"))
+            #expect(!summary.text.contains("·"))
+            #expect(!(summary.detail?.contains("·") ?? false))
+
+            let telemetryDisplay = RemoteDiagnosticsService.evaluateTelemetryDisplay(
+                results,
+                isRunning: false
+            )
+            #expect(telemetryDisplay.text == "证据不足")
+            #expect(telemetryDisplay.detail == "核心服务尚未建立可用网络基线")
+            #expect(telemetryDisplay.severity == .unavailable)
+
+            for telemetryResult in results where telemetryResult.target.role == .telemetry {
+                #expect(!RemoteDiagnosticsService.telemetryPolicySatisfied(
+                    telemetryResult,
+                    hasServiceBaseline: baseline
+                ))
+                #expect(!telemetryResult.satisfiesPolicy(hasServiceBaseline: baseline))
+
+                let row = RemoteDiagnosticsService.evaluateTelemetryProbeRow(
+                    telemetryResult,
+                    hasServiceBaseline: baseline
+                )
+                #expect(row.text == "基线未建立，暂不计入拒绝判定")
+                #expect(row.symbol == "minus.circle")
+                #expect(row.tone == .neutral)
+                #expect(!row.text.contains("·"))
+            }
+        }
+    }
+
+    @Test("established core service baseline unlocks positive telemetry rejection and flags reachable telemetry leaks")
+    func telemetryPresentationWithCoreServiceBaseline() {
+        let healthyServices = ProbeTarget.serviceTargets.map { target in
+            TargetProbeResult(
+                target: target,
+                outcome: .success(status: 200),
+                latencyMilliseconds: 45,
+                statusCode: 200
+            )
+        }
+        let rejectedTelemetry = [
+            TargetProbeResult(
+                target: ProbeTarget.telemetryTargets[0],
+                outcome: .dnsFailure,
+                latencyMilliseconds: 12
+            ),
+            TargetProbeResult(
+                target: ProbeTarget.telemetryTargets[1],
+                outcome: .timeout,
+                latencyMilliseconds: 8000
+            ),
+        ]
+        let allSatisfied = healthyServices + rejectedTelemetry
+
+        #expect(RemoteDiagnosticsService.hasServiceBaseline(allSatisfied))
+
+        let summary = RemoteDiagnosticsService.evaluateDiagnosticsSummary(
+            allSatisfied,
+            isRunning: false
+        )
+        #expect(summary.text == "核心 5/5，遥测 2/2")
+        #expect(summary.detail == "核心服务路径可达，遥测拒绝断言符合")
+        #expect(summary.severity == .normal)
+        #expect(!summary.text.contains("·"))
+        #expect(!(summary.detail?.contains("·") ?? false))
+
+        let dnsRow = RemoteDiagnosticsService.evaluateTelemetryProbeRow(
+            rejectedTelemetry[0],
+            hasServiceBaseline: true
+        )
+        #expect(dnsRow.text == "DNS失败，符合拒绝策略")
+        #expect(dnsRow.symbol == "checkmark.shield.fill")
+        #expect(dnsRow.tone == .positive)
+        #expect(!dnsRow.text.contains("·"))
+
+        let timeoutRow = RemoteDiagnosticsService.evaluateTelemetryProbeRow(
+            rejectedTelemetry[1],
+            hasServiceBaseline: true
+        )
+        #expect(timeoutRow.text == "连接丢弃失败，符合拒绝策略")
+        #expect(timeoutRow.symbol == "checkmark.shield.fill")
+        #expect(timeoutRow.tone == .positive)
+        #expect(!timeoutRow.text.contains("·"))
+
+        // Telemetry leak (HTTP 403) must surface warning shield regardless of baseline
+        let leakedTelemetry = TargetProbeResult(
+            target: ProbeTarget.telemetryTargets[0],
+            outcome: .accessRestricted(status: 403),
+            latencyMilliseconds: 30,
+            statusCode: 403
+        )
+        let leakRow = RemoteDiagnosticsService.evaluateTelemetryProbeRow(
+            leakedTelemetry,
+            hasServiceBaseline: false
+        )
+        #expect(leakRow.text == "仍可达，策略需核对")
+        #expect(leakRow.symbol == "exclamationmark.shield.fill")
+        #expect(leakRow.tone == .warning)
+    }
 }

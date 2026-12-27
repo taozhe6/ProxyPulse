@@ -2,6 +2,9 @@
 
 import PackageDescription
 
+let cltFrameworks = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
+let cltUsrLib = "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
+
 let package = Package(
     name: "ProxyPulseCore",
     platforms: [.macOS(.v14)],
@@ -26,7 +29,11 @@ let package = Package(
                 "screenshot.png",
                 ".DS_Store",
             ],
-            sources: ["ProxyPulseCore.swift", "ProxyPulseRemote.swift"]
+            sources: [
+                "ProxyPulseCore.swift",
+                "ProxyPulseRemote.swift",
+                "ProxyPulseDiagnosticsPresentation.swift",
+            ]
         ),
         .testTarget(
             name: "ProxyPulseCoreTests",
@@ -35,16 +42,18 @@ let package = Package(
             resources: [.copy("Fixtures")],
             swiftSettings: [
                 .unsafeFlags([
-                    "-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-F", cltFrameworks,
                     "-Xfrontend", "-disable-cross-import-overlays",
                 ]),
             ],
             linkerSettings: [
                 .unsafeFlags([
-                    "-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-F", cltFrameworks,
                     "-framework", "Testing",
                     "-Xlinker", "-rpath",
-                    "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-Xlinker", cltFrameworks,
+                    "-Xlinker", "-rpath",
+                    "-Xlinker", cltUsrLib,
                 ]),
             ]
         ),
