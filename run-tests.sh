@@ -4,14 +4,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
+FRAMEWORK_DIR="/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
+USR_LIB_DIR="/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
+PLUGIN_DIR="/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
+
 # SwiftPM builds the test modules, then this explicit Swift Testing entry point
 # runs them on Command Line Tools installations that do not bundle xctest.
-swift test --enable-swift-testing
+swift test --enable-swift-testing -Xlinker -rpath -Xlinker "$USR_LIB_DIR"
 
 ARCH="$(uname -m)"
 DEBUG_DIR=".build/${ARCH}-apple-macosx/debug"
-FRAMEWORK_DIR="/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
-PLUGIN_DIR="/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
 RUNNER=".build/ProxyPulseCoreTestsRunner"
 
 swiftc \
@@ -31,8 +33,11 @@ swiftc \
     Tests/ProxyPulseCoreTestsMain.swift \
     "$DEBUG_DIR/ProxyPulseCore.build/ProxyPulseCore.swift.o" \
     "$DEBUG_DIR/ProxyPulseCore.build/ProxyPulseRemote.swift.o" \
+    "$DEBUG_DIR/ProxyPulseCore.build/ProxyPulseDiagnosticsPresentation.swift.o" \
     -framework Testing \
     -Xlinker -rpath \
-    -Xlinker "$FRAMEWORK_DIR"
+    -Xlinker "$FRAMEWORK_DIR" \
+    -Xlinker -rpath \
+    -Xlinker "$USR_LIB_DIR"
 
 "$RUNNER" --testing-library swift-testing

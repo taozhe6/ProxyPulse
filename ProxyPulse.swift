@@ -205,151 +205,39 @@ private final class VM: ObservableObject {
         }.joined(separator: " · ")
     }
 
+    var hasServiceBaseline: Bool {
+        RemoteDiagnosticsService.hasServiceBaseline(probeResults.values)
+    }
+
+    private func makeDisplayStatus(_ evaluated: DiagnosticsDisplayStatus) -> DisplayStatus {
+        DisplayStatus(text: evaluated.text, detail: evaluated.detail, severity: evaluated.severity)
+    }
+
     var serviceDisplay: DisplayStatus {
-        let targets = ProbeTarget.serviceTargets
-        let targetIDs = Set(targets.map(\.id))
-        let results = probeResults.values.filter { targetIDs.contains($0.target.id) }
-        let total = targets.count
-        let completed = results.count
-        guard completed > 0 else {
-            return DisplayStatus(
-                text: diagnosticsIsRunning ? "检测中…" : "待诊断",
-                detail: diagnosticsIsRunning ? "0 / \(total)" : "显式诊断后验证",
-                severity: .unavailable
+        makeDisplayStatus(
+            RemoteDiagnosticsService.evaluateServiceDisplay(
+                probeResults.values,
+                isRunning: diagnosticsIsRunning
             )
-        }
-        let reachable = results.filter { $0.outcome.pathReachable }.count
-        let attention = results.filter(\.requiresAttention).count
-        if diagnosticsIsRunning {
-            return DisplayStatus(
-                text: "\(reachable) / \(completed) 可达",
-                detail: attention > 0
-                    ? "\(attention) 项需查看阶段 · 已完成 \(completed) / \(total)"
-                    : "已完成 \(completed) / \(total)",
-                severity: attention == 0 && reachable == completed ? .normal : .attention
-            )
-        }
-        return DisplayStatus(
-            text: "\(reachable) / \(total) 路径可达",
-            detail: attention > 0
-                ? "\(attention) 项需查看阶段"
-                : (completed == total ? "全部核心目标已响应" : "诊断结果未完成"),
-            severity: attention == 0 && completed == total ? .normal : .attention
         )
     }
 
     var telemetryDisplay: DisplayStatus {
-        let targets = ProbeTarget.telemetryTargets
-        let targetIDs = Set(targets.map(\.id))
-        let results = probeResults.values.filter { targetIDs.contains($0.target.id) }
-        let total = targets.count
-        let completed = results.count
-        guard completed > 0 else {
-            return DisplayStatus(
-                text: diagnosticsIsRunning ? "检测中…" : "待验证",
-                detail: diagnosticsIsRunning ? "0 / \(total)" : "预期结果：传输层拒绝",
-                severity: .unavailable
+        makeDisplayStatus(
+            RemoteDiagnosticsService.evaluateTelemetryDisplay(
+                probeResults.values,
+                isRunning: diagnosticsIsRunning
             )
-        }
-
-        let serviceBaseline = probeResults.values.contains {
-            $0.target.role == .service && $0.outcome.pathReachable
-        }
-        guard serviceBaseline else {
-            return DisplayStatus(
-                text: "证据不足",
-                detail: "核心服务尚未建立可用网络基线",
-                severity: .unavailable
-            )
-        }
-
-        let rejected = results.filter(\.expectationSatisfied).count
-        let reachable = results.filter { $0.outcome.pathReachable }.count
-        let inconclusive = results.filter { result in
-            switch result.outcome {
-            case .offline, .cancelled: return true
-            default: return false
-            }
-        }.count
-        if diagnosticsIsRunning {
-            return DisplayStatus(
-                text: "\(rejected) / \(completed) 拒绝断言符合",
-                detail: inconclusive > 0
-                    ? "\(inconclusive) 项缺少有效网络基线 · 已完成 \(completed) / \(total)"
-                    : "已完成 \(completed) / \(total)",
-                severity: inconclusive > 0
-                    ? .unavailable
-                    : (reachable == 0 ? .normal : .attention)
-            )
-        }
-        if inconclusive > 0 {
-            return DisplayStatus(
-                text: "证据不足",
-                detail: "\(inconclusive) 项缺少有效网络基线",
-                severity: .unavailable
-            )
-        }
-        if completed < total {
-            return DisplayStatus(
-                text: "证据不足",
-                detail: "诊断结果未完成",
-                severity: .unavailable
-            )
-        }
-        if completed == total, rejected == total {
-            return DisplayStatus(
-                text: "\(rejected) / \(total) 拒绝断言符合",
-                detail: "Statsig 与 Sentry 传输失败 · 与拒绝策略一致",
-                severity: .normal
-            )
-        }
-        return DisplayStatus(
-            text: "\(reachable) 项仍可达",
-            detail: completed == total ? "展开高级诊断查看实际响应" : "诊断结果未完成",
-            severity: .attention
         )
     }
 
     var diagnosticsSummaryDisplay: DisplayStatus {
-        if diagnosticsIsRunning {
-            return DisplayStatus(
-                text: diagnosticsProgressText ?? "正在诊断",
-                detail: "5 个核心服务 · 2 个遥测拒绝断言",
-                severity: .unavailable
+        makeDisplayStatus(
+            RemoteDiagnosticsService.evaluateDiagnosticsSummary(
+                probeResults.values,
+                isRunning: diagnosticsIsRunning,
+                progressText: diagnosticsProgressText
             )
-        }
-        guard !probeResults.isEmpty else {
-            return DisplayStatus(
-                text: "7 个端点待诊断",
-                detail: "5 个核心服务 · 2 个遥测拒绝断言",
-                severity: .unavailable
-            )
-        }
-
-        let serviceSeverity = serviceDisplay.severity
-        let telemetrySeverity = telemetryDisplay.severity
-        let severity: StatusRowSeverity
-        if serviceSeverity == .attention || telemetrySeverity == .attention {
-            severity = .attention
-        } else if serviceSeverity == .unavailable || telemetrySeverity == .unavailable {
-            severity = .unavailable
-        } else {
-            severity = .normal
-        }
-        let serviceIDs = Set(ProbeTarget.serviceTargets.map(\.id))
-        let telemetryIDs = Set(ProbeTarget.telemetryTargets.map(\.id))
-        let reachableServices = probeResults.values.filter {
-            serviceIDs.contains($0.target.id) && $0.outcome.pathReachable
-        }.count
-        let rejectedTelemetry = probeResults.values.filter {
-            telemetryIDs.contains($0.target.id) && $0.expectationSatisfied
-        }.count
-        return DisplayStatus(
-            text: "核心 \(reachableServices)/5 · 遥测 \(rejectedTelemetry)/2",
-            detail: severity == .normal
-                ? "核心服务路径可达 · 遥测拒绝断言符合"
-                : "展开高级诊断查看各端点阶段与耗时",
-            severity: severity
         )
     }
 
@@ -377,8 +265,21 @@ private final class VM: ObservableObject {
         if !probeResults.isEmpty, serviceDisplay.severity == .attention {
             remoteConcerns.append("核心服务")
         }
-        if probeResults.values.contains(where: { $0.target.role == .telemetry }),
-           telemetryDisplay.severity != .normal {
+        let telemetryHasConcern: Bool = {
+            guard probeResults.values.contains(where: { $0.target.role == .telemetry }) else {
+                return false
+            }
+            if telemetryDisplay.severity == .attention {
+                return true
+            }
+            guard !diagnosticsIsRunning,
+                  diagnosticsPhase != .cancelled,
+                  hasServiceBaseline else {
+                return false
+            }
+            return telemetryDisplay.severity != .normal
+        }()
+        if telemetryHasConcern {
             remoteConcerns.append("遥测策略")
         }
         guard assessment.overview == .healthy, !remoteConcerns.isEmpty else {
@@ -389,8 +290,8 @@ private final class VM: ObservableObject {
             )
         }
         return OverviewDisplay(
-            title: "全量 TUN · 结果需关注",
-            detail: "\(assessment.detail) · \(remoteConcerns.joined(separator: "、"))",
+            title: "全量 TUN 结果需关注",
+            detail: "\(assessment.detail)，需关注 \(remoteConcerns.joined(separator: "、"))",
             status: .attention
         )
     }
@@ -875,7 +776,7 @@ private struct ContentView: View {
                 title: "高级诊断",
                 systemImage: "waveform.path.ecg",
                 isExpanded: advancedExpanded,
-                detail: "5 核心服务 · 2 遥测拒绝"
+                detail: "5 核心服务，2 遥测拒绝"
             ) {
                 withAnimation(.snappy(duration: 0.22)) {
                     advancedExpanded.toggle()
@@ -1146,7 +1047,7 @@ private struct ContentView: View {
 
     private func probeRow(_ result: TargetProbeResult) -> some View {
         let display = result.target.expectation == .rejected
-            ? telemetryProbeDisplay(result)
+            ? telemetryProbeDisplay(result, hasServiceBaseline: vm.hasServiceBaseline)
             : probeDisplay(result.outcome)
         let timingStages = probeTimingStages(result.timing)
         return LabeledContent {
@@ -1165,7 +1066,7 @@ private struct ContentView: View {
                         .accessibilityHidden(true)
                 }
                 if !timingStages.isEmpty {
-                    Text(timingStages.joined(separator: " · "))
+                    Text(timingStages.joined(separator: "  "))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.primary)
@@ -1542,17 +1443,17 @@ private struct ContentView: View {
         case .success:
             return ("成功", "checkmark.circle.fill", .green)
         case .redirected:
-            return ("可达 · 已重定向", "arrow.turn.down.right", .green)
+            return ("可达，已重定向", "arrow.turn.down.right", .green)
         case .regionRestricted:
             return ("区域限制", "exclamationmark.triangle.fill", .orange)
         case .authenticationRequired:
-            return ("可达 · 需要认证", "lock.fill", .green)
+            return ("可达，需要认证", "lock.fill", .green)
         case .accessRestricted:
-            return ("可达 · 访问受限", "hand.raised.fill", .orange)
+            return ("可达，访问受限", "hand.raised.fill", .orange)
         case .endpointMismatch:
-            return ("可达 · 端点需核对", "questionmark.circle.fill", .orange)
+            return ("可达，端点需核对", "questionmark.circle.fill", .orange)
         case .rateLimited:
-            return ("可达 · 已限流", "clock.badge.exclamationmark", .orange)
+            return ("可达，已限流", "clock.badge.exclamationmark", .orange)
         case .upstreamError:
             return ("上游错误", "server.rack", .red)
         case .clientError:
@@ -1579,28 +1480,23 @@ private struct ContentView: View {
     }
 
     private func telemetryProbeDisplay(
-        _ result: TargetProbeResult
+        _ result: TargetProbeResult,
+        hasServiceBaseline: Bool
     ) -> (text: String, symbol: String, color: Color) {
-        if case .cancelled = result.outcome {
-            return ("已取消", "minus.circle", .secondary)
+        let presentation = RemoteDiagnosticsService.evaluateTelemetryProbeRow(
+            result,
+            hasServiceBaseline: hasServiceBaseline
+        )
+        let color: Color
+        switch presentation.tone {
+        case .positive:
+            color = .green
+        case .warning:
+            color = .orange
+        case .neutral:
+            color = .secondary
         }
-        if case .offline = result.outcome {
-            return ("网络基线不可用", "wifi.slash", .secondary)
-        }
-        if result.expectationSatisfied {
-            let stage: String
-            switch result.outcome {
-            case .dnsFailure: stage = "DNS"
-            case .timeout: stage = "连接丢弃"
-            case .connectionRefused: stage = "连接拒绝"
-            case .tlsFailure: stage = "TLS"
-            case .connectionLost: stage = "连接中断"
-            case .transportFailure: stage = "传输层"
-            default: stage = "网络层"
-            }
-            return ("\(stage)失败 · 符合拒绝策略", "checkmark.shield.fill", .green)
-        }
-        return ("仍可达 · 策略需核对", "exclamationmark.shield.fill", .orange)
+        return (presentation.text, presentation.symbol, color)
     }
 }
 

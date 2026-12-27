@@ -290,6 +290,18 @@ public struct TargetProbeResult: Identifiable, Equatable, Sendable {
         }
     }
 
+    public func satisfiesPolicy(hasServiceBaseline: Bool) -> Bool {
+        switch target.expectation {
+        case .reachable:
+            return expectationSatisfied
+        case .rejected:
+            return RemoteDiagnosticsService.telemetryPolicySatisfied(
+                self,
+                hasServiceBaseline: hasServiceBaseline
+            )
+        }
+    }
+
     public var requiresAttention: Bool {
         guard !isCancelled else { return false }
         switch target.expectation {

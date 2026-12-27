@@ -9,6 +9,7 @@ EXEC="ProxyPulse"
 SRC="ProxyPulse.swift"
 CORE_SRC="ProxyPulseCore.swift"
 REMOTE_SRC="ProxyPulseRemote.swift"
+PRESENTATION_SRC="ProxyPulseDiagnosticsPresentation.swift"
 
 echo ""
 echo "🔨 Building ${APP_NAME}..."
@@ -31,6 +32,7 @@ swiftc -O \
     "$SRC" \
     "$CORE_SRC" \
     "$REMOTE_SRC" \
+    "$PRESENTATION_SRC" \
     -target "$TARGET" \
     -framework SwiftUI \
     -framework AppKit \
