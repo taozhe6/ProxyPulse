@@ -129,7 +129,7 @@ extension RemoteDiagnosticsService {
             if reachable > 0 {
                 return DiagnosticsDisplayStatus(
                     text: "\(reachable) 项仍可达",
-                    detail: "核心服务不可达，且遥测端点仍可访问",
+                    detail: "核心服务基线尚未建立，且遥测端点仍可访问",
                     severity: .attention
                 )
             }
@@ -248,7 +248,7 @@ extension RemoteDiagnosticsService {
             if reachableTelemetry > 0 {
                 return DiagnosticsDisplayStatus(
                     text: "核心 \(reachableServices)/\(serviceTotal)，遥测 \(reachableTelemetry) 项仍可达",
-                    detail: "核心服务不可达，且遥测端点仍可访问",
+                    detail: "核心服务基线尚未建立，且遥测端点仍可访问",
                     severity: .attention
                 )
             }

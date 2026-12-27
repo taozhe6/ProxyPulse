@@ -282,16 +282,17 @@ private final class VM: ObservableObject {
         if telemetryHasConcern {
             remoteConcerns.append("遥测策略")
         }
+        let cleanAssessmentDetail = assessment.detail.replacingOccurrences(of: " · ", with: "，")
         guard assessment.overview == .healthy, !remoteConcerns.isEmpty else {
             return OverviewDisplay(
                 title: assessment.title,
-                detail: assessment.detail,
+                detail: cleanAssessmentDetail,
                 status: assessment.overview
             )
         }
         return OverviewDisplay(
             title: "全量 TUN 结果需关注",
-            detail: "\(assessment.detail)，需关注 \(remoteConcerns.joined(separator: "、"))",
+            detail: "\(cleanAssessmentDetail)，需关注 \(remoteConcerns.joined(separator: "、"))",
             status: .attention
         )
     }
