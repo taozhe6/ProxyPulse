@@ -75,27 +75,37 @@
     [
       "status:triage",
       "EDEDED",
-      "待分诊"
+      "待分诊：刚记入未查根因；schedule 仅做只读取证与方案草拟"
     ],
     [
       "status:needs-decision",
       "FBCA04",
-      "待拍板"
+      "待拍板：含方案分岔等人工裁决；schedule 跳过编码仅汇总提醒"
     ],
     [
       "status:ready",
       "008672",
-      "可开工"
+      "可开工：绿灯门禁，根因与方案已定；schedule 按 P0->P3 自动领单"
     ],
     [
       "status:in-progress",
       "1D76DB",
-      "进行中"
+      "进行中：互斥锁，已有活跃分支或开放 PR；schedule 跳过防撞车"
+    ],
+    [
+      "status:observing",
+      "5319E7",
+      "观察中：非确定性运行态修复已合入主干；满 72h 零新增告警自动关单"
+    ],
+    [
+      "status:pending-signoff",
+      "C5DEF5",
+      "待签收：UI/UX 或真机切流已合入主干；禁止自动关单，待本人实机体验签收"
     ],
     [
       "status:blocked",
       "D93F0B",
-      "外部挂起"
+      "外部挂起：等上游修复发版或线上低频自然触发；schedule 仅巡检解锁条件"
     ]
   ]
 }
