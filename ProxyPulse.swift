@@ -186,7 +186,7 @@ private final class VM: ObservableObject {
                 return false
             }()
             let detail = expectedEgressIPs.isEmpty
-                ? "\(family.consensusIP ?? "") · \(familyLabel(other?.family ?? .ipv6)) \(otherText)"
+                ? "\(family.consensusIP ?? "")，\(familyLabel(other?.family ?? .ipv6)) \(otherText)"
                 : "\(family.consensusIP ?? "") 均在允许出口 IP 列表内"
             return DisplayStatus(
                 text: "\(familyLabel(family.family)) 已验证",
@@ -1067,23 +1067,25 @@ private struct ContentView: View {
     }
 
     private func probePlaceholderRow(target: ProbeTarget, text: String) -> some View {
-        LabeledContent {
-            HStack(spacing: 5) {
-                Text(text)
-                    .font(.callout)
-                Image(systemName: "minus.circle")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(target.name)
-                Text(target.url.absoluteString)
-                    .font(.caption)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                HStack(spacing: 5) {
+                    Text(text)
+                        .font(.callout)
+                    Image(systemName: "minus.circle")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             }
-            .help(target.url.absoluteString)
+            Text(target.url.absoluteString)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .help(target.url.absoluteString)
         }
         .accessibilityElement(children: .combine)
     }
