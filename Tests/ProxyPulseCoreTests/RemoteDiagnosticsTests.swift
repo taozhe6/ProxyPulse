@@ -415,7 +415,7 @@ struct RemoteDiagnosticsTests {
             isRunning: false
         )
         #expect(summary.text == "核心 5/5，遥测 2/2")
-        #expect(summary.detail == "核心服务路径可达，遥测拒绝断言符合")
+        #expect(summary.detail == "核心服务可达且遥测符合拒绝策略")
         #expect(summary.severity == .normal)
         #expect(!summary.text.contains("·"))
         #expect(!(summary.detail?.contains("·") ?? false))
@@ -424,7 +424,7 @@ struct RemoteDiagnosticsTests {
             rejectedTelemetry[0],
             hasServiceBaseline: true
         )
-        #expect(dnsRow.text == "DNS失败，符合拒绝策略")
+        #expect(dnsRow.text == "DNS 解析失败，符合拒绝策略")
         #expect(dnsRow.symbol == "checkmark.shield.fill")
         #expect(dnsRow.tone == .positive)
         #expect(!dnsRow.text.contains("·"))
@@ -433,7 +433,7 @@ struct RemoteDiagnosticsTests {
             rejectedTelemetry[1],
             hasServiceBaseline: true
         )
-        #expect(timeoutRow.text == "连接丢弃失败，符合拒绝策略")
+        #expect(timeoutRow.text == "连接超时无响应，符合拒绝策略")
         #expect(timeoutRow.symbol == "checkmark.shield.fill")
         #expect(timeoutRow.tone == .positive)
         #expect(!timeoutRow.text.contains("·"))
@@ -452,5 +452,128 @@ struct RemoteDiagnosticsTests {
         #expect(leakRow.text == "仍可达，策略需核对")
         #expect(leakRow.symbol == "exclamationmark.shield.fill")
         #expect(leakRow.tone == .warning)
+    }
+
+    @Test("zero result cancellation shows cancelled summary and seven cancelled target rows")
+    func cancelledDiagnosticsWithZeroResults() {
+        let results: [String: TargetProbeResult] = [:]
+        let summary = RemoteDiagnosticsService.evaluateDiagnosticsSummary(
+            results.values,
+            isRunning: false,
+            isCancelled: true
+        )
+        #expect(summary.text == "诊断已取消（完成 0/7）")
+        #expect(summary.detail == "重新运行可获取完整 7 端点结论")
+        #expect(summary.severity == .unavailable)
+
+        let rows = RemoteDiagnosticsService.evaluateTargetRows(
+            results: results,
+            isRunning: false,
+            isCancelled: true
+        )
+        #expect(rows.count == 7)
+        #expect(rows.map(\.target.id) == (
+            ProbeTarget.serviceTargets + ProbeTarget.telemetryTargets
+        ).map(\.id))
+        #expect(rows.allSatisfy { $0.result == nil && $0.placeholderText == "已取消" })
+    }
+
+    @Test("partial cancellation preserves finished results and fills every missing target row")
+    func cancelledDiagnosticsWithPartialResults() {
+        let finished = Array(ProbeTarget.serviceTargets.prefix(3)).map { target in
+            TargetProbeResult(
+                target: target,
+                outcome: .success(status: 204),
+                latencyMilliseconds: 20,
+                statusCode: 204
+            )
+        }
+        let telemetry = TargetProbeResult(
+            target: ProbeTarget.telemetryTargets[0],
+            outcome: .dnsFailure,
+            latencyMilliseconds: 15
+        )
+        let allResults = finished + [telemetry]
+        let resultsByID = Dictionary(uniqueKeysWithValues: allResults.map { ($0.id, $0) })
+
+        let summary = RemoteDiagnosticsService.evaluateDiagnosticsSummary(
+            resultsByID.values,
+            isRunning: false,
+            isCancelled: true
+        )
+        #expect(summary.text == "诊断已取消（完成 4/7）")
+        #expect(summary.detail == "重新运行可获取完整 7 端点结论")
+        #expect(summary.severity == .unavailable)
+
+        let cancelledRows = RemoteDiagnosticsService.evaluateTargetRows(
+            results: resultsByID,
+            isRunning: false,
+            isCancelled: true
+        )
+        #expect(cancelledRows.count == 7)
+        #expect(cancelledRows.filter { $0.result != nil }.count == 4)
+        #expect(cancelledRows.filter { $0.result == nil }.count == 3)
+        #expect(cancelledRows.filter { $0.result == nil }.allSatisfy {
+            $0.placeholderText == "已取消"
+        })
+        #expect(cancelledRows.filter { $0.result != nil }.allSatisfy {
+            $0.placeholderText == nil
+        })
+
+        let runningRows = RemoteDiagnosticsService.evaluateTargetRows(
+            results: resultsByID,
+            isRunning: true,
+            isCancelled: false
+        )
+        #expect(runningRows.filter { $0.result == nil }.allSatisfy {
+            $0.placeholderText == "诊断中…"
+        })
+
+        let idleRows = RemoteDiagnosticsService.evaluateTargetRows(
+            results: [:],
+            isRunning: false,
+            isCancelled: false
+        )
+        #expect(idleRows.count == 7)
+        #expect(idleRows.allSatisfy { $0.placeholderText == "待诊断" })
+    }
+
+    @Test("unified failure stage phrases serve normal probes and telemetry rejection rows")
+    func unifiedTelemetryFailureStageCopy() {
+        let cases: [(ProbeOutcome, String)] = [
+            (.dnsFailure, "DNS 解析失败"),
+            (.timeout, "连接超时无响应"),
+            (.connectionRefused, "连接被拒绝"),
+            (.tlsFailure, "TLS 握手失败"),
+            (.connectionLost, "连接被中断"),
+            (.transportFailure(code: -1005), "传输失败"),
+        ]
+        let target = ProbeTarget.telemetryTargets[0]
+
+        for (outcome, phrase) in cases {
+            #expect(RemoteDiagnosticsService.failureStagePhrase(for: outcome) == phrase)
+            let result = TargetProbeResult(
+                target: target,
+                outcome: outcome,
+                latencyMilliseconds: 30
+            )
+            let row = RemoteDiagnosticsService.evaluateTelemetryProbeRow(
+                result,
+                hasServiceBaseline: true
+            )
+            #expect(row.text == "\(phrase)，符合拒绝策略")
+            #expect(row.symbol == "checkmark.shield.fill")
+            #expect(row.tone == .positive)
+            #expect(!row.text.contains("失败失败"))
+            #expect(!row.text.contains("DNS失败"))
+            #expect(!row.text.contains("·"))
+
+            let gatedRow = RemoteDiagnosticsService.evaluateTelemetryProbeRow(
+                result,
+                hasServiceBaseline: false
+            )
+            #expect(gatedRow.tone == .neutral)
+            #expect(!gatedRow.text.contains("符合拒绝策略"))
+        }
     }
 }
