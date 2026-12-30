@@ -1247,7 +1247,7 @@ private struct ContentView: View {
                 }
                 ForEach(snapshot.unverifiedTunnels) { tunnel in
                     LabeledContent(tunnel.name) {
-                        Text("扩展已连接 · 数据通道待确认")
+                        Text(unverifiedTunnelLabel(tunnel))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1376,6 +1376,15 @@ private struct ContentView: View {
     private func ipDescription(_ geo: IPGeo) -> String {
         let location = [geo.city, geo.region, geo.country_name].compactMap { $0 }.joined(separator: ", ")
         return [geo.ip, location.isEmpty ? nil : location, geo.org].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func unverifiedTunnelLabel(_ tunnel: TunnelService) -> String {
+        if tunnel.isPrimaryInterface == true {
+            guard let interfaceName = tunnel.interfaceName else { return "主 TUN 角色待确认" }
+            return "主 TUN 角色待确认（\(interfaceName)）"
+        }
+        guard let interfaceName = tunnel.interfaceName else { return "扩展已连接，数据通道待确认" }
+        return "数据通道待确认（\(interfaceName)）"
     }
 
     private func listenerExposureText(_ exposure: ListenerExposure) -> String {

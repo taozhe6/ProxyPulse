@@ -609,8 +609,12 @@ public enum NetworkSnapshotParser {
         let auxiliaryCandidates = services.filter {
             $0.state == .connected && $0.id != primary?.id
         }
-        let secondary = auxiliaryCandidates.filter { $0.interfaceName != nil }
-        let unverified = auxiliaryCandidates.filter { $0.interfaceName == nil }
+        let secondary = auxiliaryCandidates.filter {
+            $0.interfaceName != nil && $0.isPrimaryInterface != true
+        }
+        let unverified = auxiliaryCandidates.filter {
+            $0.interfaceName == nil || $0.isPrimaryInterface == true
+        }
         let ipv4Auxiliary = networkInformation.ipv4
             .filter { $0.isReachable && $0.hasReachabilityEvidence && $0.address != nil }
             .map(\.name)

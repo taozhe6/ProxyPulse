@@ -169,7 +169,38 @@ struct NetworkSnapshotParserTests {
 
         let snapshot = NetworkSnapshotParser.parse(evidence)
         #expect(snapshot.primaryTunnel == nil)
+        #expect(snapshot.secondaryTunnels.map(\.name) == ["Secondary VPN"])
+        #expect(!snapshot.secondaryTunnels.contains { $0.isPrimaryInterface == true })
+        #expect(snapshot.unverifiedTunnels.count > 0)
+        #expect(snapshot.unverifiedTunnels.map(\.name) == ["Primary VPN"])
+        #expect(snapshot.unverifiedTunnels.first?.interfaceName == "utun7")
+        #expect(snapshot.unverifiedTunnels.first?.isPrimaryInterface == true)
         #expect(NetworkAssessment.evaluate(snapshot).captureMode == .indeterminate)
+    }
+
+    @Test("multiple primary flags move every primary candidate into pending verification")
+    func multiplePrimaryCandidatesRemainPending() {
+        let list = """
+        * (Connected) FIRST VPN --> VPN       "First VPN" [VPN:example.first]
+        * (Connected) SECOND VPN --> VPN      "Second VPN" [VPN:example.second]
+        """
+        let evidence = NetworkRawEvidence(
+            networkServices: CommandResult(standardOutput: list),
+            tunnelStatuses: [
+                "FIRST": CommandResult(standardOutput: "Connected\nInterfaceName : utun7\nIsPrimaryInterface : 1\n"),
+                "SECOND": CommandResult(standardOutput: "Connected\nInterfaceName : utun8\nIsPrimaryInterface : 1\n"),
+            ],
+            ipv4Routes: ["default": CommandResult(standardOutput: "interface: en0\n")],
+            ipv6Routes: [:],
+            dns: CommandResult(),
+            systemProxy: FixtureSupport.emptyProxy
+        )
+
+        let snapshot = NetworkSnapshotParser.parse(evidence)
+
+        #expect(snapshot.primaryTunnel == nil)
+        #expect(snapshot.secondaryTunnels.isEmpty)
+        #expect(snapshot.unverifiedTunnels.map(\.name) == ["First VPN", "Second VPN"])
     }
 
     @Test("service interface ignores earlier physical excluded-route fields")
