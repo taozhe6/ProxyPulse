@@ -236,6 +236,7 @@ private final class VM: ObservableObject {
             RemoteDiagnosticsService.evaluateDiagnosticsSummary(
                 probeResults.values,
                 isRunning: diagnosticsIsRunning,
+                isCancelled: diagnosticsPhase == .cancelled,
                 progressText: diagnosticsProgressText
             )
         )
@@ -847,7 +848,7 @@ private struct ContentView: View {
                         Text(
                             vm.diagnosticsExplanationHidden
                                 ? "直接运行 7 个固定端点"
-                                : "首次运行前显示端点与隐私说明"
+                                : "运行前显示端点与隐私说明"
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -986,37 +987,28 @@ private struct ContentView: View {
 
     @ViewBuilder
     private var advancedDiagnostics: some View {
-        let serviceResults = vm.probeResults.values.filter { $0.target.role == .service }
-        if !serviceResults.isEmpty {
-            Text("核心服务（预期可达）")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
-            ForEach(ProbeTarget.serviceTargets) { target in
-                if let result = vm.probeResults[target.id] {
-                    probeRow(result)
-                }
-            }
-        } else {
-            Text("网络诊断后显示 5 个核心服务与 2 个遥测拒绝断言。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+        let rows = RemoteDiagnosticsService.evaluateTargetRows(
+            results: vm.probeResults,
+            isRunning: vm.diagnosticsIsRunning,
+            isCancelled: vm.diagnosticsPhase == .cancelled
+        )
+        Text("核心服务（预期可达）")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.top, 4)
+        ForEach(rows.filter { $0.target.role == .service }) { row in
+            targetRow(row)
         }
 
-        let telemetryResults = vm.probeResults.values.filter { $0.target.role == .telemetry }
-        if !telemetryResults.isEmpty {
-            Text("遥测拒绝验证（预期拒绝）")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
-            Text("Statsig 与 Sentry 传输失败时，结果与两条遥测拒绝策略一致；核心服务可达性提供网络基线。")
-                .font(.caption)
-                .foregroundStyle(.primary)
-            ForEach(ProbeTarget.telemetryTargets) { target in
-                if let result = vm.probeResults[target.id] {
-                    probeRow(result)
-                }
-            }
+        Text("遥测拒绝验证（预期拒绝）")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.top, 4)
+        Text("核心服务可达且两条遥测均连接失败时，判定符合拒绝策略。")
+            .font(.caption)
+            .foregroundStyle(.primary)
+        ForEach(rows.filter { $0.target.role == .telemetry }) { row in
+            targetRow(row)
         }
 
         disclosureHeader(
@@ -1044,6 +1036,37 @@ private struct ContentView: View {
             Link("IP2Location", destination: URL(string: "https://www.ip2location.com/")!)
         }
         .font(.caption)
+    }
+
+    @ViewBuilder
+    private func targetRow(_ row: DiagnosticsTargetRowPresentation) -> some View {
+        if let result = row.result {
+            probeRow(result)
+        } else if let placeholderText = row.placeholderText {
+            probePlaceholderRow(target: row.target, text: placeholderText)
+        }
+    }
+
+    private func probePlaceholderRow(target: ProbeTarget, text: String) -> some View {
+        LabeledContent {
+            HStack(spacing: 5) {
+                Text(text)
+                    .font(.callout)
+                Image(systemName: "minus.circle")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(target.name)
+                Text(target.url.absoluteString)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            }
+            .help(target.url.absoluteString)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func probeRow(_ result: TargetProbeResult) -> some View {
@@ -1471,21 +1494,21 @@ private struct ContentView: View {
         case .unexpectedHTTPStatus:
             return ("HTTP 状态异常", "questionmark.circle.fill", .orange)
         case .dnsFailure:
-            return ("DNS 失败", "network.slash", .red)
+            return (RemoteDiagnosticsService.failureStagePhrase(for: outcome), "network.slash", .red)
         case .timeout:
-            return ("连接超时", "clock.badge.exclamationmark", .red)
+            return (RemoteDiagnosticsService.failureStagePhrase(for: outcome), "clock.badge.exclamationmark", .red)
         case .connectionRefused:
-            return ("连接被拒绝", "xmark.circle.fill", .red)
+            return (RemoteDiagnosticsService.failureStagePhrase(for: outcome), "xmark.circle.fill", .red)
         case .tlsFailure:
-            return ("TLS 失败", "lock.trianglebadge.exclamationmark", .red)
+            return (RemoteDiagnosticsService.failureStagePhrase(for: outcome), "lock.trianglebadge.exclamationmark", .red)
         case .connectionLost:
-            return ("连接中断", "bolt.horizontal.circle.fill", .red)
+            return (RemoteDiagnosticsService.failureStagePhrase(for: outcome), "bolt.horizontal.circle.fill", .red)
         case .offline:
             return ("网络不可达", "wifi.slash", .red)
         case .cancelled:
             return ("已取消", "minus.circle", .secondary)
         case .transportFailure:
-            return ("传输失败", "xmark.circle.fill", .red)
+            return (RemoteDiagnosticsService.failureStagePhrase(for: outcome), "xmark.circle.fill", .red)
         }
     }
 

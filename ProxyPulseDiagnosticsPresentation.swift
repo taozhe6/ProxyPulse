@@ -32,6 +32,23 @@ public struct TelemetryProbePresentation: Equatable, Sendable {
     }
 }
 
+public struct DiagnosticsTargetRowPresentation: Identifiable, Equatable, Sendable {
+    public var id: String { target.id }
+    public let target: ProbeTarget
+    public let result: TargetProbeResult?
+    public let placeholderText: String?
+
+    public init(
+        target: ProbeTarget,
+        result: TargetProbeResult?,
+        placeholderText: String?
+    ) {
+        self.target = target
+        self.result = result
+        self.placeholderText = placeholderText
+    }
+}
+
 extension RemoteDiagnosticsService {
     private static func deduplicatedResults(
         _ results: some Collection<TargetProbeResult>
@@ -154,7 +171,7 @@ extension RemoteDiagnosticsService {
         let inconclusive = offlineCount + cancelledCount
         if isRunning {
             return DiagnosticsDisplayStatus(
-                text: "\(rejected) / \(completed) 拒绝断言符合",
+                text: "\(rejected) / \(completed) 符合拒绝策略",
                 detail: inconclusive > 0
                     ? "\(inconclusive) 项缺少有效网络基线，已完成 \(completed) / \(total)"
                     : "已完成 \(completed) / \(total)",
@@ -192,8 +209,8 @@ extension RemoteDiagnosticsService {
             )
         }
         return DiagnosticsDisplayStatus(
-            text: "\(rejected) / \(total) 拒绝断言符合",
-            detail: "Statsig 与 Sentry 传输失败，与拒绝策略一致",
+            text: "\(rejected) / \(total) 符合拒绝策略",
+            detail: "核心服务可达且两条遥测均连接失败时，判定符合拒绝策略",
             severity: .normal
         )
     }
@@ -201,20 +218,29 @@ extension RemoteDiagnosticsService {
     public static func evaluateDiagnosticsSummary(
         _ results: some Collection<TargetProbeResult>,
         isRunning: Bool,
+        isCancelled: Bool = false,
         progressText: String? = nil
     ) -> DiagnosticsDisplayStatus {
         let unique = deduplicatedResults(results)
+        let total = ProbeTarget.standard.count
+        if isCancelled {
+            return DiagnosticsDisplayStatus(
+                text: "诊断已取消（完成 \(unique.count)/\(total)）",
+                detail: "重新运行可获取完整 7 端点结论",
+                severity: .unavailable
+            )
+        }
         if isRunning {
             return DiagnosticsDisplayStatus(
                 text: progressText ?? "正在诊断",
-                detail: "5 个核心服务与 2 个遥测拒绝断言",
+                detail: "5 个核心服务与 2 个遥测端点",
                 severity: .unavailable
             )
         }
         guard !unique.isEmpty else {
             return DiagnosticsDisplayStatus(
                 text: "7 个端点待诊断",
-                detail: "5 个核心服务与 2 个遥测拒绝断言",
+                detail: "5 个核心服务与 2 个遥测端点",
                 severity: .unavailable
             )
         }
@@ -276,10 +302,47 @@ extension RemoteDiagnosticsService {
         return DiagnosticsDisplayStatus(
             text: "核心 \(reachableServices)/\(serviceTotal)，遥测 \(rejectedTelemetry)/\(telemetryTotal)",
             detail: severity == .normal
-                ? "核心服务路径可达，遥测拒绝断言符合"
+                ? "核心服务可达且遥测符合拒绝策略"
                 : "展开高级诊断查看各端点阶段与耗时",
             severity: severity
         )
+    }
+
+    public static func evaluateTargetRows(
+        results: [String: TargetProbeResult],
+        isRunning: Bool,
+        isCancelled: Bool
+    ) -> [DiagnosticsTargetRowPresentation] {
+        (ProbeTarget.serviceTargets + ProbeTarget.telemetryTargets).map { target in
+            let result = results[target.id]
+            let placeholderText: String?
+            if result != nil {
+                placeholderText = nil
+            } else if isCancelled {
+                placeholderText = "已取消"
+            } else if isRunning {
+                placeholderText = "诊断中…"
+            } else {
+                placeholderText = "待诊断"
+            }
+            return DiagnosticsTargetRowPresentation(
+                target: target,
+                result: result,
+                placeholderText: placeholderText
+            )
+        }
+    }
+
+    public static func failureStagePhrase(for outcome: ProbeOutcome) -> String {
+        switch outcome {
+        case .dnsFailure: return "DNS 解析失败"
+        case .timeout: return "连接超时无响应"
+        case .connectionRefused: return "连接被拒绝"
+        case .tlsFailure: return "TLS 握手失败"
+        case .connectionLost: return "连接被中断"
+        case .transportFailure: return "传输失败"
+        default: return "连接失败"
+        }
     }
 
     public static func evaluateTelemetryProbeRow(
@@ -295,21 +358,9 @@ extension RemoteDiagnosticsService {
         if result.outcome.pathReachable {
             return TelemetryProbePresentation(text: "仍可达，策略需核对", symbol: "exclamationmark.shield.fill", tone: .warning)
         }
-        guard hasServiceBaseline else {
-            return TelemetryProbePresentation(text: "基线未建立，暂不计入拒绝判定", symbol: "minus.circle", tone: .neutral)
-        }
         if telemetryPolicySatisfied(result, hasServiceBaseline: hasServiceBaseline) {
-            let stage: String
-            switch result.outcome {
-            case .dnsFailure: stage = "DNS"
-            case .timeout: stage = "连接丢弃"
-            case .connectionRefused: stage = "连接拒绝"
-            case .tlsFailure: stage = "TLS"
-            case .connectionLost: stage = "连接中断"
-            case .transportFailure: stage = "传输层"
-            default: stage = "网络层"
-            }
-            return TelemetryProbePresentation(text: "\(stage)失败，符合拒绝策略", symbol: "checkmark.shield.fill", tone: .positive)
+            let stage = failureStagePhrase(for: result.outcome)
+            return TelemetryProbePresentation(text: "\(stage)，符合拒绝策略", symbol: "checkmark.shield.fill", tone: .positive)
         }
         return TelemetryProbePresentation(text: "基线未建立，暂不计入拒绝判定", symbol: "minus.circle", tone: .neutral)
     }
