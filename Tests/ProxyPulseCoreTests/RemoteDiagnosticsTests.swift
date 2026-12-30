@@ -576,4 +576,108 @@ struct RemoteDiagnosticsTests {
             #expect(!gatedRow.text.contains("符合拒绝策略"))
         }
     }
+
+    @Test("inconsistency detail groups only inconsistent family sources")
+    func inconsistencyDetailScopesToInconsistentFamily() throws {
+        let ipv4Address = "1.1.1.1"
+        let firstIPv6 = "2606:4700:4700::1111"
+        let secondIPv6 = "2606:4700:4700::2222"
+        let snapshot = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(id: "a4", name: "ipapi.co", requestedFamily: .ipv4, ip: ipv4Address),
+                EgressSourceObservation(id: "b4", name: "api.ipify.org", requestedFamily: .ipv4, ip: ipv4Address),
+                EgressSourceObservation(id: "a6", name: "ipapi.co", requestedFamily: .ipv6, ip: firstIPv6),
+                EgressSourceObservation(id: "b6", name: "api.ipify.org", requestedFamily: .ipv6, ip: secondIPv6),
+            ],
+            geo: nil
+        )
+
+        #expect(snapshot.ipv4.state == .verified)
+        #expect(snapshot.ipv6.state == .inconsistent)
+        let detail = try #require(
+            EgressSnapshot.inconsistencyDetail(families: [snapshot.ipv4, snapshot.ipv6])
+        )
+        let lines = detail.split(separator: "\n").map(String.init)
+        #expect(lines.first == "IPv6")
+        #expect(!detail.contains(ipv4Address))
+        #expect(!lines.contains("IPv4"))
+        #expect(lines.contains { $0.contains("ipapi.co") && $0.contains(firstIPv6) })
+        #expect(lines.contains { $0.contains("api.ipify.org") && $0.contains(secondIPv6) })
+    }
+
+    @Test("allowed egress validation rejects invalid and private tokens while preserving saved preferences")
+    func allowedEgressValidationRejectsNonPublicTokens() throws {
+        let suiteName = "ProxyPulseTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let initial = ExpectedEgressPreference.validateAndSave("1.1.1.1", to: defaults)
+        #expect(initial.succeeded)
+        #expect(initial.savedIPs == ["1.1.1.1"])
+        #expect(initial.message == "已保存 1 个允许 IP，正在重新校验")
+
+        let rejected = ExpectedEgressPreference.validateAndSave(
+            "1.1.1.1, abc, 999.1.1.1, 192.168.1.5, 10.0.0.8, 172.16.0.9, fd00::1, 2606:4700:4700::1111",
+            to: defaults
+        )
+        #expect(!rejected.succeeded)
+        #expect(rejected.invalidTokens == [
+            "abc",
+            "999.1.1.1",
+            "192.168.1.5",
+            "10.0.0.8",
+            "172.16.0.9",
+            "fd00::1",
+        ])
+        #expect(rejected.message == "包含无效公网 IP：\(rejected.invalidTokens.joined(separator: ", "))")
+        #expect(rejected.savedIPs == ["1.1.1.1"])
+        #expect(ExpectedEgressPreference.load(from: defaults) == ["1.1.1.1"])
+
+        let cleared = ExpectedEgressPreference.validateAndSave(" , \n ", to: defaults)
+        #expect(cleared.succeeded)
+        #expect(cleared.savedIPs.isEmpty)
+        #expect(ExpectedEgressPreference.load(from: defaults).isEmpty)
+        #expect(cleared.message.contains("正在重新校验"))
+    }
+
+    @Test("allowed egress matching scopes comparison to configured address families")
+    func allowedEgressMatchingScopesFamilies() {
+        let dualStack = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(id: "a4", name: "A", requestedFamily: .ipv4, ip: "1.1.1.1"),
+                EgressSourceObservation(id: "b4", name: "B", requestedFamily: .ipv4, ip: "1.1.1.1"),
+                EgressSourceObservation(id: "a6", name: "A", requestedFamily: .ipv6, ip: "2606:4700:4700::1111"),
+                EgressSourceObservation(id: "b6", name: "B", requestedFamily: .ipv6, ip: "2606:4700:4700::1111"),
+            ],
+            geo: nil
+        )
+        let families = [dualStack.ipv4, dualStack.ipv6]
+
+        let ipv4Only = ExpectedEgressPreference.evaluateAllowedEgress(
+            allowedIPs: ["1.1.1.1"],
+            families: families
+        )
+        #expect(ipv4Only.isSatisfied)
+        #expect(ipv4Only.mismatchedIPs.isEmpty)
+
+        let wrongIPv4 = ExpectedEgressPreference.evaluateAllowedEgress(
+            allowedIPs: ["8.8.8.8"],
+            families: families
+        )
+        #expect(!wrongIPv4.isSatisfied)
+        #expect(wrongIPv4.mismatchedIPs == ["1.1.1.1"])
+
+        let missingIPv4Family = RemoteDiagnosticsService.makeEgressSnapshot(
+            observations: [
+                EgressSourceObservation(id: "a6", name: "A", requestedFamily: .ipv6, ip: "2606:4700:4700::1111"),
+                EgressSourceObservation(id: "b6", name: "B", requestedFamily: .ipv6, ip: "2606:4700:4700::1111"),
+            ],
+            geo: nil
+        )
+        let unobservedConfiguredFamily = ExpectedEgressPreference.evaluateAllowedEgress(
+            allowedIPs: ["1.1.1.1"],
+            families: [missingIPv4Family.ipv4, missingIPv4Family.ipv6]
+        )
+        #expect(!unobservedConfiguredFamily.isSatisfied)
+    }
 }
