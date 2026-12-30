@@ -139,28 +139,40 @@ private final class VM: ObservableObject {
         guard !observed.isEmpty else {
             return DisplayStatus(text: "验证失败", detail: "IPv4 与 IPv6 均无出口结果", severity: .attention)
         }
-        if !expectedEgressIPs.isEmpty {
-            let match = ExpectedEgressPreference.evaluateAllowedEgress(
+        let allowedMatch: AllowedEgressMatch? = expectedEgressIPs.isEmpty
+            ? nil
+            : ExpectedEgressPreference.evaluateAllowedEgress(
                 allowedIPs: expectedEgressIPs,
                 families: families
             )
-            if !match.isSatisfied {
-                return DisplayStatus(
-                    text: "与允许出口 IP 不符",
-                    detail: match.mismatchedIPs.isEmpty
-                        ? "未观测到允许列表内的公网 IP"
-                        : match.mismatchedIPs.joined(separator: " / "),
-                    severity: .attention
-                )
-            }
+        if let allowedMatch, !allowedMatch.isSatisfied {
+            return DisplayStatus(
+                text: "与允许出口 IP 不符",
+                detail: allowedMatch.mismatchedIPs.isEmpty
+                    ? "未观测到允许列表内的公网 IP"
+                    : allowedMatch.mismatchedIPs.joined(separator: " / "),
+                severity: .attention
+            )
         }
 
+        let checkedFamilies = allowedMatch?.checkedFamilies ?? []
         let verified = families.filter { $0.state == .verified }
         let partial = families.filter { $0.state == .partial }
         if verified.count == 2 {
-            let detail = expectedEgressIPs.isEmpty
-                ? familyAddressDetail(families)
-                : "均在允许出口 IP 列表内"
+            let detail: String
+            if checkedFamilies.isEmpty {
+                detail = familyAddressDetail(families)
+            } else if checkedFamilies.count == 2 {
+                detail = "均在允许出口 IP 列表内"
+            } else {
+                detail = families.map { item in
+                    let label = familyLabel(item.family)
+                    if checkedFamilies.contains(item.family) {
+                        return "\(label) 在允许列表内"
+                    }
+                    return "\(label) \(item.consensusIP ?? "")"
+                }.joined(separator: "，")
+            }
             return DisplayStatus(text: "IPv4 / IPv6 已验证", detail: detail, severity: .normal)
         }
         if verified.count == 1, let family = verified.first {
@@ -185,9 +197,10 @@ private final class VM: ObservableObject {
                 if case .unavailable = path { return true }
                 return false
             }()
-            let detail = expectedEgressIPs.isEmpty
-                ? "\(family.consensusIP ?? "")，\(familyLabel(other?.family ?? .ipv6)) \(otherText)"
-                : "\(family.consensusIP ?? "") 均在允许出口 IP 列表内"
+            let verifiedPrefix = checkedFamilies.contains(family.family)
+                ? "\(family.consensusIP ?? "") 在允许列表内"
+                : (family.consensusIP ?? "")
+            let detail = "\(verifiedPrefix)，\(familyLabel(other?.family ?? .ipv6)) \(otherText)"
             return DisplayStatus(
                 text: "\(familyLabel(family.family)) 已验证",
                 detail: detail,

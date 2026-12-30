@@ -74,27 +74,53 @@ public enum ExpectedEgressPreference {
         )
     }
 
+    public static func canonicalPublicIP(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let family = RemoteDiagnosticsService.publicAddressFamily(of: trimmed) else {
+            return nil
+        }
+        switch family {
+        case .ipv4:
+            var addr = in_addr()
+            guard trimmed.withCString({ inet_pton(AF_INET, $0, &addr) }) == 1 else { return nil }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+            return String(cString: buf)
+        case .ipv6:
+            var addr = in6_addr()
+            guard trimmed.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return nil }
+            var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(AF_INET6, &addr, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil else { return nil }
+            return String(cString: buf)
+        }
+    }
+
     public static func evaluateAllowedEgress(
         allowedIPs: [String],
         families: [EgressFamilySnapshot]
     ) -> AllowedEgressMatch {
         guard !allowedIPs.isEmpty else {
-            return AllowedEgressMatch(isSatisfied: true, mismatchedIPs: [])
+            return AllowedEgressMatch(isSatisfied: true, mismatchedIPs: [], checkedFamilies: [])
         }
-        let allowedSet = Set(allowedIPs)
+        let allowedSet = Set(allowedIPs.map { canonicalPublicIP($0) ?? $0 })
         let configuredFamilies = Set(allowedIPs.compactMap {
             RemoteDiagnosticsService.publicAddressFamily(of: $0)
         })
         let scopedObserved = families
             .filter { configuredFamilies.contains($0.family) }
             .flatMap { family in family.observations.compactMap(\.ip) }
-        let mismatchedIPs = Array(Set(scopedObserved.filter {
-            !allowedSet.contains($0)
+        let mismatchedIPs = Array(Set(scopedObserved.filter { observed in
+            let normalized = canonicalPublicIP(observed) ?? observed
+            return !allowedSet.contains(normalized)
         })).sorted()
-        let hasAllowedMatch = scopedObserved.contains { allowedSet.contains($0) }
+        let hasAllowedMatch = scopedObserved.contains { observed in
+            let normalized = canonicalPublicIP(observed) ?? observed
+            return allowedSet.contains(normalized)
+        }
         return AllowedEgressMatch(
             isSatisfied: mismatchedIPs.isEmpty && hasAllowedMatch,
-            mismatchedIPs: mismatchedIPs
+            mismatchedIPs: mismatchedIPs,
+            checkedFamilies: configuredFamilies
         )
     }
 }
@@ -123,10 +149,16 @@ public struct ExpectedEgressSaveResult: Equatable, Sendable {
 public struct AllowedEgressMatch: Equatable, Sendable {
     public let isSatisfied: Bool
     public let mismatchedIPs: [String]
+    public let checkedFamilies: Set<AddressFamily>
 
-    public init(isSatisfied: Bool, mismatchedIPs: [String]) {
+    public init(
+        isSatisfied: Bool,
+        mismatchedIPs: [String],
+        checkedFamilies: Set<AddressFamily> = []
+    ) {
         self.isSatisfied = isSatisfied
         self.mismatchedIPs = mismatchedIPs
+        self.checkedFamilies = checkedFamilies
     }
 }
 
