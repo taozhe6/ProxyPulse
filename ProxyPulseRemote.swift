@@ -53,6 +53,81 @@ public enum ExpectedEgressPreference {
         defaults.synchronize()
         return load(from: defaults)
     }
+
+    public static func validateAndSave(
+        _ raw: String,
+        to defaults: UserDefaults = .standard
+    ) -> ExpectedEgressSaveResult {
+        let tokens = parse(raw)
+        let invalidTokens = tokens.filter {
+            RemoteDiagnosticsService.publicAddressFamily(of: $0) == nil
+        }
+        guard invalidTokens.isEmpty else {
+            return ExpectedEgressSaveResult(
+                savedIPs: load(from: defaults),
+                invalidTokens: invalidTokens
+            )
+        }
+        return ExpectedEgressSaveResult(
+            savedIPs: save(raw, to: defaults),
+            invalidTokens: []
+        )
+    }
+
+    public static func evaluateAllowedEgress(
+        allowedIPs: [String],
+        families: [EgressFamilySnapshot]
+    ) -> AllowedEgressMatch {
+        guard !allowedIPs.isEmpty else {
+            return AllowedEgressMatch(isSatisfied: true, mismatchedIPs: [])
+        }
+        let allowedSet = Set(allowedIPs)
+        let configuredFamilies = Set(allowedIPs.compactMap {
+            RemoteDiagnosticsService.publicAddressFamily(of: $0)
+        })
+        let scopedObserved = families
+            .filter { configuredFamilies.contains($0.family) }
+            .flatMap { family in family.observations.compactMap(\.ip) }
+        let mismatchedIPs = Array(Set(scopedObserved.filter {
+            !allowedSet.contains($0)
+        })).sorted()
+        let hasAllowedMatch = scopedObserved.contains { allowedSet.contains($0) }
+        return AllowedEgressMatch(
+            isSatisfied: mismatchedIPs.isEmpty && hasAllowedMatch,
+            mismatchedIPs: mismatchedIPs
+        )
+    }
+}
+
+public struct ExpectedEgressSaveResult: Equatable, Sendable {
+    public let savedIPs: [String]
+    public let invalidTokens: [String]
+
+    public init(savedIPs: [String], invalidTokens: [String]) {
+        self.savedIPs = savedIPs
+        self.invalidTokens = invalidTokens
+    }
+
+    public var succeeded: Bool { invalidTokens.isEmpty }
+
+    public var message: String {
+        guard invalidTokens.isEmpty else {
+            return "包含无效公网 IP：\(invalidTokens.joined(separator: ", "))"
+        }
+        return savedIPs.isEmpty
+            ? "已清除允许出口 IP，正在重新校验"
+            : "已保存 \(savedIPs.count) 个允许 IP，正在重新校验"
+    }
+}
+
+public struct AllowedEgressMatch: Equatable, Sendable {
+    public let isSatisfied: Bool
+    public let mismatchedIPs: [String]
+
+    public init(isSatisfied: Bool, mismatchedIPs: [String]) {
+        self.isSatisfied = isSatisfied
+        self.mismatchedIPs = mismatchedIPs
+    }
 }
 
 public struct IPGeo: Codable, Equatable, Sendable {
@@ -188,6 +263,21 @@ public struct EgressSnapshot: Equatable, Sendable {
             consensusIP: unique.count == 1 ? unique.first : nil,
             state: state
         )
+    }
+
+    public static func inconsistencyDetail(
+        families: [EgressFamilySnapshot]
+    ) -> String? {
+        let inconsistent = families.filter { $0.state == .inconsistent }
+        guard !inconsistent.isEmpty else { return nil }
+        return inconsistent.map { family in
+            let heading = family.family == .ipv4 ? "IPv4" : "IPv6"
+            let lines = family.observations.compactMap { observation -> String? in
+                guard let ip = observation.ip else { return nil }
+                return "\(observation.name): \(ip)"
+            }
+            return ([heading] + lines).joined(separator: "\n")
+        }.joined(separator: "\n")
     }
 }
 

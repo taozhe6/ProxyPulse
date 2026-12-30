@@ -125,13 +125,14 @@ private final class VM: ObservableObject {
         }
         let families = [egress.ipv4, egress.ipv6]
         let observed = families.flatMap { $0.observations.compactMap(\.ip) }
-        let uniqueObserved = Array(Set(observed)).sorted()
-        let inconsistent = families.filter { $0.state == .inconsistent }
-        if !inconsistent.isEmpty {
-            let labels = inconsistent.map { familyLabel($0.family) }.joined(separator: " / ")
+        if let detail = EgressSnapshot.inconsistencyDetail(families: families) {
+            let labels = families
+                .filter { $0.state == .inconsistent }
+                .map { familyLabel($0.family) }
+                .joined(separator: " / ")
             return DisplayStatus(
                 text: "\(labels) 来源分歧",
-                detail: uniqueObserved.joined(separator: " / "),
+                detail: detail,
                 severity: .attention
             )
         }
@@ -139,13 +140,16 @@ private final class VM: ObservableObject {
             return DisplayStatus(text: "验证失败", detail: "IPv4 与 IPv6 均无出口结果", severity: .attention)
         }
         if !expectedEgressIPs.isEmpty {
-            let mismatches = uniqueObserved.filter {
-                !expectedEgressIPs.contains($0)
-            }
-            if !mismatches.isEmpty {
+            let match = ExpectedEgressPreference.evaluateAllowedEgress(
+                allowedIPs: expectedEgressIPs,
+                families: families
+            )
+            if !match.isSatisfied {
                 return DisplayStatus(
-                    text: "出口策略不符",
-                    detail: mismatches.joined(separator: " / "),
+                    text: "与允许出口 IP 不符",
+                    detail: match.mismatchedIPs.isEmpty
+                        ? "未观测到允许列表内的公网 IP"
+                        : match.mismatchedIPs.joined(separator: " / "),
                     severity: .attention
                 )
             }
@@ -156,7 +160,7 @@ private final class VM: ObservableObject {
         if verified.count == 2 {
             let detail = expectedEgressIPs.isEmpty
                 ? familyAddressDetail(families)
-                : "IPv4 与 IPv6 均符合保存的出口策略"
+                : "均在允许出口 IP 列表内"
             return DisplayStatus(text: "IPv4 / IPv6 已验证", detail: detail, severity: .normal)
         }
         if verified.count == 1, let family = verified.first {
@@ -181,9 +185,12 @@ private final class VM: ObservableObject {
                 if case .unavailable = path { return true }
                 return false
             }()
+            let detail = expectedEgressIPs.isEmpty
+                ? "\(family.consensusIP ?? "") · \(familyLabel(other?.family ?? .ipv6)) \(otherText)"
+                : "\(family.consensusIP ?? "") 均在允许出口 IP 列表内"
             return DisplayStatus(
                 text: "\(familyLabel(family.family)) 已验证",
-                detail: "\(family.consensusIP ?? "") · \(familyLabel(other?.family ?? .ipv6)) \(otherText)",
+                detail: detail,
                 severity: localFamilyUnavailable ? .normal : .attention
             )
         }
@@ -333,10 +340,13 @@ private final class VM: ObservableObject {
     }
 
     @discardableResult
-    func setExpectedEgressIPs(_ raw: String) -> [String] {
-        let persisted = ExpectedEgressPreference.save(raw, to: preferences)
-        expectedEgressIPs = persisted
-        return persisted
+    func setExpectedEgressIPs(_ raw: String) -> ExpectedEgressSaveResult {
+        let result = ExpectedEgressPreference.validateAndSave(raw, to: preferences)
+        expectedEgressIPs = result.savedIPs
+        if result.succeeded {
+            refreshEgressIdentity()
+        }
+        return result
     }
 
     func setDiagnosticsExplanationHidden(_ hidden: Bool) {
@@ -456,6 +466,7 @@ private struct ContentView: View {
     @State private var egressDetailsExpanded = false
     @State private var expectedEgressDraft = ""
     @State private var expectedEgressSaveMessage: String?
+    @State private var expectedEgressSaveInvalid = false
 
     init(
         remoteDiagnosticsEnabled: Bool = true,
@@ -513,6 +524,7 @@ private struct ContentView: View {
         ) { _ in
             expectedEgressDraft = vm.expectedEgressIPs.joined(separator: ", ")
             expectedEgressSaveMessage = nil
+            expectedEgressSaveInvalid = false
             vm.refreshRoutineStatus()
         }
         .task {
@@ -926,31 +938,39 @@ private struct ContentView: View {
                 .controlSize(.small)
                 .accessibilityIdentifier("expected-egress-save")
             }
-            Text("留空时记录身份；填写后常规校验会核对出口策略。")
+            Text("留空时仅记录出口身份；填写后核对实测出口是否在列表内")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let expectedEgressSaveMessage {
-                Label(expectedEgressSaveMessage, systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                    .transition(.opacity)
+                Label(
+                    expectedEgressSaveMessage,
+                    systemImage: expectedEgressSaveInvalid
+                        ? "exclamationmark.triangle.fill"
+                        : "checkmark.circle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(expectedEgressSaveInvalid ? .orange : .green)
+                .fixedSize(horizontal: false, vertical: true)
+                .transition(.opacity)
             }
         }
         .onChange(of: expectedEgressDraft) { _, newValue in
             let persisted = vm.expectedEgressIPs.joined(separator: ", ")
             if newValue != persisted {
                 expectedEgressSaveMessage = nil
+                expectedEgressSaveInvalid = false
             }
         }
     }
 
     private func saveExpectedEgressDraft() {
-        let persisted = vm.setExpectedEgressIPs(expectedEgressDraft)
-        expectedEgressDraft = persisted.joined(separator: ", ")
+        let result = vm.setExpectedEgressIPs(expectedEgressDraft)
+        expectedEgressSaveInvalid = !result.succeeded
+        if result.succeeded {
+            expectedEgressDraft = result.savedIPs.joined(separator: ", ")
+        }
         withAnimation(.easeOut(duration: 0.15)) {
-            expectedEgressSaveMessage = persisted.isEmpty
-                ? "允许出口已清除"
-                : "已保存 \(persisted.count) 个出口"
+            expectedEgressSaveMessage = result.message
         }
     }
 
