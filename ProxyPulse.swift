@@ -1032,7 +1032,6 @@ private struct ContentView: View {
             VStack(alignment: .leading, spacing: 7) {
                 rawEvidence
             }
-            .padding(.leading, 25)
         }
 
         ipLookup
@@ -1051,8 +1050,11 @@ private struct ContentView: View {
             ? telemetryProbeDisplay(result, hasServiceBaseline: vm.hasServiceBaseline)
             : probeDisplay(result.outcome)
         let timingStages = probeTimingStages(result.timing)
-        return LabeledContent {
-            VStack(alignment: .trailing, spacing: 1) {
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(result.target.name)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
                 HStack(spacing: 5) {
                     Text(display.text)
                         .font(.callout)
@@ -1066,23 +1068,22 @@ private struct ContentView: View {
                         .foregroundStyle(display.color)
                         .accessibilityHidden(true)
                 }
-                if !timingStages.isEmpty {
-                    Text(timingStages.joined(separator: "  "))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
             }
-        } label: {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(result.target.name)
-                Text(result.target.url.absoluteString)
+            Text(result.target.url.absoluteString)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .help(result.target.url.absoluteString)
+            if !timingStages.isEmpty {
+                Text(timingStages.joined(separator: "  "))
                     .font(.caption)
+                    .monospacedDigit()
                     .foregroundStyle(.primary)
-                    .textSelection(.enabled)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .help(result.target.url.absoluteString)
         }
         .accessibilityElement(children: .combine)
     }
@@ -1120,9 +1121,9 @@ private struct ContentView: View {
     private func probeTimingStages(_ timing: ProbeTiming?) -> [String] {
         guard let timing else { return [] }
         return [
-            timing.dnsMilliseconds.map { "DNS \($0)" },
-            timing.connectionMilliseconds.map { "连接 \($0)" },
-            timing.tlsMilliseconds.map { "TLS \($0)" },
+            timing.dnsMilliseconds.map { "DNS \($0) ms" },
+            timing.connectionMilliseconds.map { "连接 \($0) ms" },
+            timing.tlsMilliseconds.map { "TLS \($0) ms" },
             timing.firstByteMilliseconds.map { "TTFB \($0) ms" },
         ].compactMap { $0 }
     }
@@ -1159,12 +1160,19 @@ private struct ContentView: View {
     }
 
     private func evidenceLine(label: String, value: String) -> some View {
-        LabeledContent(label) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Text(value)
                 .font(.caption)
                 .monospacedDigit()
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .help(value)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -1200,7 +1208,9 @@ private struct ContentView: View {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -1258,32 +1268,39 @@ private struct ContentView: View {
                 : "整洁"
             LabeledContent("系统代理", value: proxyValue)
 
-            LabeledContent("进程环境") {
-                Text(snapshot.envResidue.process.isEmpty ? "整洁" : snapshot.envResidue.process.keys.sorted().joined(separator: ", "))
-                    .font(.callout)
-            }
-            LabeledContent("launchctl") {
-                Text(snapshot.envResidue.launchd.isEmpty ? "整洁" : snapshot.envResidue.launchd.keys.sorted().joined(separator: ", "))
-                    .font(.callout)
-            }
+            evidenceLine(
+                label: "进程环境",
+                value: snapshot.envResidue.process.isEmpty ? "整洁" : snapshot.envResidue.process.keys.sorted().joined(separator: ", ")
+            )
+            evidenceLine(
+                label: "launchctl",
+                value: snapshot.envResidue.launchd.isEmpty ? "整洁" : snapshot.envResidue.launchd.keys.sorted().joined(separator: ", ")
+            )
             if snapshot.proxyAssets.isEmpty {
                 LabeledContent("代理资产", value: "整洁")
             } else {
                 LabeledContent("代理资产", value: "\(snapshot.proxyAssets.count) 项")
                 ForEach(Array(snapshot.proxyAssets.prefix(6))) { asset in
-                    LabeledContent(asset.name) {
-                        VStack(alignment: .trailing, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(asset.name)
+                                .font(.callout)
+                            Spacer(minLength: 4)
                             Text(proxyAssetStateText(asset.state))
                                 .font(.caption)
-                            if let endpoint = asset.endpoint {
-                                Text(endpoint)
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+                                .foregroundStyle(.secondary)
+                        }
+                        if let endpoint = asset.endpoint {
+                            Text(endpoint)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .help(endpoint)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if snapshot.proxyAssets.count > 6 {
                     Text("其余 \(snapshot.proxyAssets.count - 6) 项代理资产")
@@ -1308,11 +1325,8 @@ private struct ContentView: View {
                 listenerPriority($0) < listenerPriority($1)
             }
             ForEach(Array(prioritizedListeners.prefix(8))) { listener in
-                LabeledContent(listener.processName) {
-                    Text("\(listener.endpoint) · \(listenerExposureText(listener.exposure))")
-                        .font(.caption)
-                        .monospacedDigit()
-                }
+                let endpointSummary = "\(listener.endpoint), \(listenerExposureText(listener.exposure))"
+                evidenceLine(label: listener.processName, value: endpointSummary)
             }
             if snapshot.listeners.count > 8 {
                 Text("其余 \(snapshot.listeners.count - 8) 个监听端点")
